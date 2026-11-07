@@ -1,9 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AsaasService } from '../asaas/asaas.service';
 import { CreateSaleDto, UpdateSaleStatusDto } from './dto/sale.dto';
-import { validateSaleRequest } from './sale-rules';
+import { saleReference, validateSaleRequest } from './sale-rules';
 import { debitStock } from './sale-stock';
 
 const SALE_INCLUDE: Prisma.SaleInclude = {
@@ -15,8 +15,17 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+/** Mesmo prazo das cobrancas de pedido do site. */
+const PAYMENT_DUE_DAYS = 3;
+
+function dueDate(from = new Date()): string {
+  return new Date(from.getTime() + PAYMENT_DUE_DAYS * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 @Injectable()
 export class SalesService {
+  private readonly logger = new Logger(SalesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly asaas: AsaasService
@@ -68,16 +77,24 @@ export class SalesService {
   async create(dto: CreateSaleDto) {
     const request = validateSaleRequest(dto);
 
-    return this.prisma.$transaction(async (tx) => {
-      const { itemsData, total } = await this.priceItems(tx, dto.items, false);
-      // Debita ANTES de gravar a venda: se faltar peca, nada fica pela metade.
-      await debitStock(tx, itemsData, 'recusar');
+    // Sem Asaas nao ha o que gerar: recusa antes de gravar qualquer coisa.
+    if (request.link && !this.asaas.isConfigured()) {
+      throw new BadRequestException(
+        'O Asaas não está configurado na loja, então não dá para gerar o link. Feche a venda como paga ou configure o Asaas.'
+      );
+    }
+
+    const sale = await this.prisma.$transaction(async (tx) => {
+      const { itemsData, total } = await this.priceItems(tx, dto.items, request.link);
+      // Com link NADA e debitado: a peca continua disponivel ate o pagamento cair.
+      // Sem link, debita ANTES de gravar a venda: se faltar peca, nada fica pela metade.
+      if (!request.link) await debitStock(tx, itemsData, 'recusar');
 
       return tx.sale.create({
         data: {
           customerId: dto.customerId,
           customerName: request.customerName,
-          customerDocument: null,
+          customerDocument: request.documentDigits,
           paymentMethod: dto.paymentMethod,
           status: request.status,
           installments: dto.installments ?? 1,
@@ -87,6 +104,66 @@ export class SalesService {
         include: SALE_INCLUDE,
       });
     });
+
+    return request.link ? this.attachCharge(sale) : sale;
+  }
+
+  /**
+   * Cria a cobranca no Asaas e guarda o link na venda.
+   *
+   * Cobranca de cartao SEM `creditCard`: o Asaas devolve a fatura hospedada, onde
+   * a cliente digita o cartao sozinha. Nenhum estoque se moveu ate aqui, entao
+   * falhar e simples: cancela a venda e nao ha o que desfazer.
+   */
+  private async attachCharge(sale: {
+    id: string;
+    total: number;
+    installments: number;
+    customerName: string | null;
+    customerDocument: string | null;
+  }) {
+    let paymentId: string | undefined;
+    try {
+      const customer = await this.asaas.createCustomer({
+        name: sale.customerName as string,
+        cpfCnpj: sale.customerDocument as string,
+      });
+      const payment = await this.asaas.createPayment({
+        customer: customer.id,
+        billingType: 'CREDIT_CARD',
+        value: sale.total,
+        dueDate: dueDate(),
+        description: 'Venda balcão',
+        externalReference: saleReference(sale.id),
+        ...(sale.installments > 1
+          ? { installmentCount: sale.installments, totalValue: sale.total }
+          : {}),
+      });
+      paymentId = payment?.id;
+      if (!payment?.id || !payment.invoiceUrl) {
+        throw new Error('O Asaas não devolveu o link da cobrança.');
+      }
+
+      return await this.prisma.sale.update({
+        where: { id: sale.id },
+        data: {
+          asaasCustomerId: customer.id,
+          asaasPaymentId: payment.id,
+          asaasInvoiceUrl: payment.invoiceUrl,
+        },
+        include: SALE_INCLUDE,
+      });
+    } catch (err) {
+      const motivo = err instanceof Error ? err.message : String(err);
+      await this.prisma.sale.updateMany({
+        where: { id: sale.id, status: 'aguardando_pagamento' },
+        data: { status: 'cancelada' },
+      });
+      this.logger.error(
+        `Venda ${sale.id}: falha ao gerar o link de pagamento${paymentId ? ` (cobrança ${paymentId} já existe no Asaas, conferir)` : ''}. Erro: ${motivo}`
+      );
+      throw new BadRequestException(`Não foi possível gerar o link de pagamento: ${motivo}`);
+    }
   }
 
   async updateStatus(id: string, dto: UpdateSaleStatusDto) {

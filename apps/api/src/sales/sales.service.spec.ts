@@ -135,3 +135,122 @@ describe('SalesService.create — "OK, pago"', () => {
     );
   });
 });
+
+describe('SalesService.create — link de cartao', () => {
+  const LINK = {
+    paymentMethod: 'cartao' as const,
+    paymentLink: true,
+    customerName: 'Maria Souza',
+    customerDocument: '123.456.789-09',
+    items: [ITEM],
+  };
+
+  it('grava a venda aguardando pagamento, devolve o link e NAO debita estoque', async () => {
+    const t = montar();
+
+    const venda = await t.service.create(LINK);
+
+    expect(t.tx.sale.create.mock.calls[0][0].data).toMatchObject({
+      status: 'aguardando_pagamento',
+      customerName: 'Maria Souza',
+    });
+    expect(venda).toMatchObject({
+      asaasInvoiceUrl: 'https://asaas.test/i/pay_1',
+      asaasPaymentId: 'pay_1',
+    });
+    expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+    expect(t.tx.productVariant.update).not.toHaveBeenCalled();
+  });
+
+  it('guarda so os digitos do CPF na venda', async () => {
+    const t = montar();
+
+    await t.service.create(LINK);
+
+    expect(t.tx.sale.create.mock.calls[0][0].data.customerDocument).toBe('12345678909');
+  });
+
+  it('o cliente do Asaas leva so nome e CPF (a venda de balcao nao tem e-mail nem telefone)', async () => {
+    const t = montar();
+
+    await t.service.create(LINK);
+
+    expect(t.asaas.createCustomer).toHaveBeenCalledWith({ name: 'Maria Souza', cpfCnpj: '12345678909' });
+  });
+
+  it('a cobranca e de cartao SEM dados de cartao, com a referencia da venda e valor do servidor', async () => {
+    const t = montar();
+
+    await t.service.create(LINK);
+
+    const payload = (t.asaas.createPayment.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      customer: 'cus_1',
+      billingType: 'CREDIT_CARD',
+      value: 200,
+      externalReference: 'sale:sale-1',
+    });
+    expect(payload).not.toHaveProperty('creditCard');
+    expect(payload).not.toHaveProperty('installmentCount');
+    expect(payload.dueDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('parcelado manda installmentCount e totalValue', async () => {
+    const t = montar();
+
+    await t.service.create({ ...LINK, installments: 3 });
+
+    expect((t.asaas.createPayment.mock.calls[0] as unknown[])[0]).toMatchObject({
+      installmentCount: 3,
+      totalValue: 200,
+    });
+  });
+
+  it('sem CPF recusa antes de tocar no banco ou no Asaas', async () => {
+    const t = montar();
+
+    await expect(t.service.create({ ...LINK, customerDocument: undefined })).rejects.toThrow(/CPF/);
+    expect(t.prisma.$transaction).not.toHaveBeenCalled();
+    expect(t.asaas.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it('Asaas nao configurado recusa antes de criar a venda', async () => {
+    const t = montar({ asaasConfigurado: false });
+
+    await expect(t.service.create(LINK)).rejects.toThrow(/Asaas/);
+    expect(t.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('estoque insuficiente na hora de gerar o link recusa (sem reservar)', async () => {
+    const t = montar();
+    t.tx.productVariant.findUnique.mockResolvedValueOnce({ ...VARIANTE, stock: 1 });
+
+    await expect(t.service.create(LINK)).rejects.toThrow(/Estoque insuficiente para Top Alpha/);
+    expect(t.asaas.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it('falha no Asaas cancela a venda e nao mexe no estoque', async () => {
+    const t = montar();
+    t.asaas.createCustomer.mockRejectedValueOnce(new Error('CPF inválido'));
+
+    await expect(t.service.create(LINK)).rejects.toThrow(/Não foi possível gerar o link.*CPF inválido/);
+
+    expect(t.prisma.sale.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sale-1', status: 'aguardando_pagamento' },
+      data: { status: 'cancelada' },
+    });
+    expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('Asaas que responde sem link tambem cancela', async () => {
+    const t = montar();
+    t.asaas.createPayment.mockResolvedValueOnce({
+      id: 'pay_1',
+      status: 'PENDING',
+      invoiceUrl: undefined,
+    } as never);
+
+    await expect(t.service.create(LINK)).rejects.toThrow(/não devolveu o link/);
+    expect(t.prisma.sale.updateMany).toHaveBeenCalled();
+  });
+});
