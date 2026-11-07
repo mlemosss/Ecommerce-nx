@@ -6,6 +6,7 @@ import { TopBar } from '../../components/top-bar';
 import { api } from '../../lib/api';
 import { formatDate, formatPrice } from '../../lib/format';
 import type { Sale } from '../../lib/types';
+import { nomeDaVenda } from '../../lib/vendas-rapidas';
 
 type Tab = 'abertas' | 'parceladas';
 
@@ -81,7 +82,7 @@ export function AccountsPageClient() {
             <div key={sale.id} className="card !p-3">
               <div className="flex items-center justify-between">
                 <p className="text-sm font-semibold">
-                  {sale.customer?.name ?? 'Consumidor não identificado'}
+                  {nomeDaVenda(sale, 'Consumidor não identificado')}
                 </p>
                 <span className="font-semibold">{formatPrice(sale.total)}</span>
               </div>

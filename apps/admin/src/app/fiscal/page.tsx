@@ -5,6 +5,7 @@ import { TopBar } from '../../components/top-bar';
 import { api } from '../../lib/api';
 import { formatDate, formatPrice } from '../../lib/format';
 import type { Sale } from '../../lib/types';
+import { nomeDaVenda } from '../../lib/vendas-rapidas';
 
 function fakeAccessKey(saleId: string): string {
   const digits = saleId
@@ -70,7 +71,7 @@ export default function FiscalPage() {
                 Chave: {fakeAccessKey(sale.id)}
               </p>
               <div className="mt-2 flex items-center justify-between">
-                <span className="text-xs text-black/50">{sale.customer?.name ?? 'Consumidor não identificado'}</span>
+                <span className="text-xs text-black/50">{nomeDaVenda(sale, 'Consumidor não identificado')}</span>
                 <span className="font-semibold">{formatPrice(sale.total)}</span>
               </div>
             </div>

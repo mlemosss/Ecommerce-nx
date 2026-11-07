@@ -6,6 +6,7 @@ import { TopBar } from '../../../components/top-bar';
 import { api, ApiError } from '../../../lib/api';
 import { formatDate, formatPrice } from '../../../lib/format';
 import type { Sale } from '../../../lib/types';
+import { nomeDaVenda } from '../../../lib/vendas-rapidas';
 
 const STATUS_LABEL: Record<Sale['status'], string> = {
   concluida: 'Concluída',
@@ -82,7 +83,7 @@ export function SalesHistoryClient() {
             <div key={sale.id} className="card !p-3">
               <div className="flex items-center justify-between">
                 <p className="text-sm font-semibold">
-                  {sale.customer?.name ?? 'Consumidor não identificado'}
+                  {nomeDaVenda(sale, 'Consumidor não identificado')}
                 </p>
                 <span
                   className={`rounded-full px-2 py-0.5 text-xs font-semibold ${

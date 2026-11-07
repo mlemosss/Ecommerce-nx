@@ -20,8 +20,11 @@ export const PAGAMENTO_DA_VENDA: Record<PaymentMethod, string> = {
   dinheiro: 'Dinheiro',
 };
 
-export function nomeDaVenda(sale: Pick<Sale, 'customerName' | 'customer'>): string {
-  return sale.customerName?.trim() || sale.customer?.name || 'Cliente não informada';
+export function nomeDaVenda(
+  sale: Pick<Sale, 'customerName' | 'customer'>,
+  fallback = 'Cliente não informada'
+): string {
+  return sale.customerName?.trim() || sale.customer?.name || fallback;
 }
 
 export type LinhaDePedidos = { tipo: 'pedido'; order: Order } | { tipo: 'venda'; sale: Sale };
