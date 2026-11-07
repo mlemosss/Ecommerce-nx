@@ -189,6 +189,8 @@ Hoje só sabe achar `Order` — `WebhooksModule` injeta apenas `OrdersService`
   não achando, procura venda.
 - `PAYMENT_CONFIRMED` / `PAYMENT_RECEIVED` → `SalesService.markPaidByAsaasPaymentId`.
 - `PAYMENT_OVERDUE` / `PAYMENT_REFUNDED` / `PAYMENT_DELETED` / `PAYMENT_CHARGEBACK_REQUESTED` →
+
+> **Corrigido na revisão final (07/11/2026): `PAYMENT_OVERDUE` não cancela mais venda com link.** A analogia com boleto não vale: uma fatura de cartão vencida costuma continuar paga-ível, e a venda pendente não segura estoque, então deixá-la aberta não custa nada. Cancelar sozinha fazia o pagamento do dia 4 cair numa venda cancelada. Agora `PAYMENT_OVERDUE` de venda só vai para o log; `REFUNDED`/`DELETED`/`CHARGEBACK` continuam cancelando a venda pendente. Quem cancela uma venda com link vencido é a lojista, pelo Histórico. Também ficou decidido que `PATCH /sales/:id/status` não aceita `aguardando_pagamento -> concluida` (a venda com link só é concluída pelo webhook).
   `SalesService.markCancelledByAsaasPaymentId`.
 
 **A trava de idempotência é a parte crítica.** `updateMany` condicional, transicionando **só** a partir
