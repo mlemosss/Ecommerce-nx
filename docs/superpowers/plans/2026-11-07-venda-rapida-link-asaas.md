@@ -127,9 +127,9 @@ CREATE INDEX "sales_asaasPaymentId_idx" ON "sales"("asaasPaymentId");
 - [ ] **Step 3: Conferir que a migration é exatamente o que o Prisma geraria**
 
 ```bash
-git show HEAD:apps/api/prisma/schema.prisma > /tmp/schema-antigo.prisma
+git show HEAD:apps/api/prisma/schema.prisma > .superpowers/schema-antigo.prisma
 DATABASE_URL="postgresql://x:x@localhost:5432/x" DIRECT_URL="postgresql://x:x@localhost:5432/x" \
-  npx prisma migrate diff --from-schema-datamodel /tmp/schema-antigo.prisma \
+  npx prisma migrate diff --from-schema-datamodel .superpowers/schema-antigo.prisma \
   --to-schema-datamodel apps/api/prisma/schema.prisma --script
 ```
 Expected: o SQL impresso tem os mesmos 5 `ADD COLUMN` e o `CREATE INDEX "sales_asaasPaymentId_idx"` da migration. Se divergir, ajuste a migration, não o schema.
@@ -2094,6 +2094,7 @@ O admin **não tem Jest**. A lógica pura vai para `lib/vendas-rapidas.ts` (sem 
 - Modify: `apps/admin/src/lib/types.ts`
 - Create: `apps/admin/src/lib/vendas-rapidas.ts`
 - Create: `apps/admin/src/components/venda-rapida-card.tsx`
+- Modify: `apps/admin/src/app/vendas/historico/sales-history-client.tsx` (só o mapa `STATUS_LABEL`, para o build não quebrar)
 
 **Interfaces:**
 - Produces:
@@ -2337,20 +2338,31 @@ export function VendaRapidaCard({
 }
 ```
 
-- [ ] **Step 4: Type-check**
+- [ ] **Step 4: Manter o build do admin verde**
 
 Run: `npx nx build admin`
-Expected: **falha** em `sales-history-client.tsx` (`STATUS_LABEL: Record<Sale['status'], string>` agora exige as 4 chaves). Isso é esperado e é consertado na Task 12; qualquer **outro** erro é seu. Confirme que o erro listado é só esse.
+Alargar `SaleStatus` quebra `STATUS_LABEL: Record<Sale['status'], string>` em `sales-history-client.tsx`. Conserte já, só este mapa (o resto daquele arquivo é a Task 12). `pares.json` para `apps/admin/src/app/vendas/historico/sales-history-client.tsx`:
+
+```json
+[
+  {
+    "de": "const STATUS_LABEL: Record<Sale['status'], string> = {\n  concluida: 'Concluída',\n  conta_aberta: 'Em aberto',\n};",
+    "para": "const STATUS_LABEL: Record<Sale['status'], string> = {\n  concluida: 'Concluída',\n  conta_aberta: 'Em aberto',\n  aguardando_pagamento: 'Aguardando pagamento',\n  cancelada: 'Cancelada',\n};"
+  }
+]
+```
+
+Run: `npx nx build admin`
+Expected: build conclui **sem erros**.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add apps/admin/src/lib/types.ts apps/admin/src/lib/vendas-rapidas.ts apps/admin/src/components/venda-rapida-card.tsx
+git add apps/admin/src/lib/types.ts apps/admin/src/lib/vendas-rapidas.ts apps/admin/src/components/venda-rapida-card.tsx apps/admin/src/app/vendas/historico/sales-history-client.tsx
 git commit -m "Admin: tipos, utilitarios e linha somente-leitura da venda rapida em Pedidos" \
   -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
 
-(O commit sai com o build do admin quebrado só em `sales-history-client.tsx`; a Task 12 fecha isso. Não faça push entre as tarefas.)
 
 ---
 
@@ -2403,7 +2415,7 @@ git commit -m "Admin: tipos, utilitarios e linha somente-leitura da venda rapida
 - [ ] **Step 2: Type-check**
 
 Run: `npx nx build admin`
-Expected: o único erro restante é o de `sales-history-client.tsx` (Task 12). Nenhum erro em `sales-page-client.tsx`.
+Expected: build conclui **sem erros**.
 
 - [ ] **Step 3: Conferência visual do fluxo (sem backend)**
 
@@ -2480,10 +2492,6 @@ git commit -m "Venda rapida: nome da cliente, 'OK - pago' ou link de cartao com 
     "para": "import { api, ApiError } from '../../../lib/api';"
   },
   {
-    "de": "const STATUS_LABEL: Record<Sale['status'], string> = {\n  concluida: 'Concluída',\n  conta_aberta: 'Em aberto',\n};",
-    "para": "const STATUS_LABEL: Record<Sale['status'], string> = {\n  concluida: 'Concluída',\n  conta_aberta: 'Em aberto',\n  aguardando_pagamento: 'Aguardando pagamento',\n  cancelada: 'Cancelada',\n};"
-  },
-  {
     "de": "  const [sales, setSales] = useState<Sale[] | null>(null);\n\n  useEffect(() => {\n    api.get<Sale[]>('/sales').then(setSales);\n  }, []);",
     "para": "  const [sales, setSales] = useState<Sale[] | null>(null);\n  const [cancelando, setCancelando] = useState<string | null>(null);\n  const [erro, setErro] = useState('');\n\n  function carregar() {\n    api.get<Sale[]>('/sales').then(setSales);\n  }\n\n  useEffect(carregar, []);\n\n  async function cancelar(sale: Sale) {\n    // Cobranca do Asaas nao se desfaz daqui (nao ha DELETE no AsaasService): avisar\n    // o que a lojista precisa fazer se a cliente ainda pagar o link.\n    const aviso =\n      sale.status === 'aguardando_pagamento'\n        ? 'Cancelar esta venda? O link de pagamento continua existindo no Asaas: se a cliente pagar depois, o dinheiro entra sem venda e você precisa devolver pelo painel do Asaas.'\n        : 'Cancelar esta venda? As peças voltam para o estoque.';\n    if (!window.confirm(aviso)) return;\n\n    setCancelando(sale.id);\n    setErro('');\n    try {\n      await api.patch(`/sales/${sale.id}/status`, { status: 'cancelada' });\n      carregar();\n    } catch (e) {\n      setErro(e instanceof ApiError ? e.message : 'Não foi possível cancelar a venda.');\n    } finally {\n      setCancelando(null);\n    }\n  }"
   },
@@ -2547,7 +2555,7 @@ Depois confirme que não sobrou nenhum uso de `sales` onde devia ser `notas`: `g
 - [ ] **Step 4: Type-check do admin inteiro**
 
 Run: `npx nx build admin`
-Expected: build conclui **sem erros** (o erro de `STATUS_LABEL` da Task 10 desapareceu).
+Expected: build conclui **sem erros**.
 
 - [ ] **Step 5: Commit**
 
