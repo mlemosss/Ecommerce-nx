@@ -1,10 +1,16 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AsaasService } from '../asaas/asaas.service';
 import { CreateSaleDto, UpdateSaleStatusDto } from './dto/sale.dto';
-import { saleReference, validateSaleRequest } from './sale-rules';
-import { debitStock } from './sale-stock';
+import { saleReference, stockMoveFor, validateSaleRequest } from './sale-rules';
+import { debitStock, returnStock } from './sale-stock';
 
 const SALE_INCLUDE: Prisma.SaleInclude = {
   customer: true,
@@ -174,12 +180,37 @@ export class SalesService {
     }
   }
 
+  /**
+   * Muda o status e move o estoque pela tabela de transicao (`stockMoveFor`).
+   *
+   * Antes so o texto do status mudava: nao existia `cancelada`, e a venda
+   * registrada errada so se desfazia ajustando o estoque na mao, sem rastro.
+   * O `updateMany` condicional impede o credito em dobro quando duas telas
+   * cancelam a mesma venda ao mesmo tempo. Edicao manual RECUSA estoque
+   * insuficiente ao reabrir; so o pagamento confirmado pelo Asaas negativa.
+   */
   async updateStatus(id: string, dto: UpdateSaleStatusDto) {
-    await this.findOne(id);
-    return this.prisma.sale.update({
-      where: { id },
-      data: { status: dto.status },
-      include: SALE_INCLUDE,
+    return this.prisma.$transaction(async (tx) => {
+      const sale = await tx.sale.findUnique({ where: { id }, include: { items: true } });
+      if (!sale) throw new NotFoundException('Venda não encontrada');
+
+      if (sale.status !== dto.status) {
+        const { count } = await tx.sale.updateMany({
+          where: { id, status: sale.status },
+          data: { status: dto.status },
+        });
+        if (count === 0) {
+          throw new ConflictException(
+            'Esta venda mudou enquanto você a editava. Atualize a tela e tente de novo.'
+          );
+        }
+
+        const move = stockMoveFor(sale.status, dto.status);
+        if (move === 'debitar') await debitStock(tx, sale.items, 'recusar');
+        if (move === 'devolver') await returnStock(tx, sale.items);
+      }
+
+      return tx.sale.findUnique({ where: { id }, include: SALE_INCLUDE });
     });
   }
 }

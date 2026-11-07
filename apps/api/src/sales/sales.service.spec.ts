@@ -1,4 +1,4 @@
-import { BadRequestException, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { SalesService } from './sales.service';
 
 const VARIANTE = {
@@ -286,5 +286,103 @@ describe('SalesService.create — link de cartao', () => {
       expect((erro as Error).message).toMatch(/Não foi possível gerar o link.*banco fora/);
       expect(logError).toHaveBeenCalledWith(expect.stringContaining('pay_1'));
     });
+  });
+});
+
+describe('SalesService.updateStatus', () => {
+  const ITENS = [{ productVariantId: 'v1', quantity: 2 }];
+
+  /** Venda no status `atual`; a segunda leitura (resposta final) devolve qualquer coisa. */
+  function com(atual: string) {
+    const t = montar();
+    t.tx.sale.findUnique.mockResolvedValueOnce({ id: 'sale-1', status: atual, items: ITENS });
+    t.tx.sale.findUnique.mockResolvedValueOnce({ id: 'sale-1', status: 'depois' });
+    return t;
+  }
+
+  it('cancelar venda concluida devolve as pecas ao estoque', async () => {
+    const t = com('concluida');
+
+    await t.service.updateStatus('sale-1', { status: 'cancelada' });
+
+    expect(t.tx.productVariant.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: { stock: { increment: 2 } },
+    });
+  });
+
+  it('cancelar fiado tambem devolve (a peca tinha saido)', async () => {
+    const t = com('conta_aberta');
+
+    await t.service.updateStatus('sale-1', { status: 'cancelada' });
+
+    expect(t.tx.productVariant.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancelar venda que aguarda o link NAO mexe no estoque (nunca saiu)', async () => {
+    const t = com('aguardando_pagamento');
+
+    await t.service.updateStatus('sale-1', { status: 'cancelada' });
+
+    expect(t.tx.productVariant.update).not.toHaveBeenCalled();
+    expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('quitar o fiado nao mexe no estoque', async () => {
+    const t = com('conta_aberta');
+
+    await t.service.updateStatus('sale-1', { status: 'concluida' });
+
+    expect(t.tx.productVariant.update).not.toHaveBeenCalled();
+    expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('reabrir venda cancelada debita de novo, recusando se faltar', async () => {
+    const t = com('cancelada');
+
+    await t.service.updateStatus('sale-1', { status: 'concluida' });
+
+    expect(t.tx.productVariant.updateMany).toHaveBeenCalledWith({
+      where: { id: 'v1', stock: { gte: 2 } },
+      data: { stock: { decrement: 2 } },
+    });
+  });
+
+  it('a troca de status so vale se a venda ainda estiver no status que lemos', async () => {
+    const t = com('concluida');
+
+    await t.service.updateStatus('sale-1', { status: 'cancelada' });
+
+    expect(t.tx.sale.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sale-1', status: 'concluida' },
+      data: { status: 'cancelada' },
+    });
+  });
+
+  it('venda que mudou no meio do caminho nao devolve estoque duas vezes', async () => {
+    const t = com('concluida');
+    t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(t.service.updateStatus('sale-1', { status: 'cancelada' })).rejects.toThrow(
+      ConflictException
+    );
+    expect(t.tx.productVariant.update).not.toHaveBeenCalled();
+  });
+
+  it('mesmo status e um no-op: nenhuma escrita', async () => {
+    const t = com('cancelada');
+
+    await t.service.updateStatus('sale-1', { status: 'cancelada' });
+
+    expect(t.tx.sale.updateMany).not.toHaveBeenCalled();
+    expect(t.tx.productVariant.update).not.toHaveBeenCalled();
+  });
+
+  it('venda inexistente', async () => {
+    const t = montar();
+
+    await expect(t.service.updateStatus('nada', { status: 'cancelada' })).rejects.toThrow(
+      NotFoundException
+    );
   });
 });
