@@ -274,12 +274,34 @@ export class SalesService {
       });
 
       if (count === 0) {
-        // Dinheiro recebido numa venda que ja estava cancelada: nao ressuscita e
-        // nao debita, mas precisa de gente olhando (devolver ou refazer a venda).
-        if (sale.status === 'cancelada') {
+        // Nao decide pelo `sale.status` lido la em cima: a venda pode ter sido
+        // cancelada (ou mudado de estado) entre aquela leitura e o updateMany. O
+        // status que vale e o de agora, lido na mesma transacao.
+        const fresh = await tx.sale.findUnique({
+          where: { id: sale.id },
+          select: { status: true },
+        });
+
+        // Concluida: evento repetido ou liquidacao tardia de venda ja paga. Normal.
+        if (fresh?.status === 'concluida') return null;
+
+        // Em todo o resto o dinheiro entrou e a venda nao esta paga: nao ressuscita
+        // e nao debita, mas precisa de gente olhando.
+        if (!fresh) {
+          this.logger.error(
+            `PAGAMENTO EM VENDA INEXISTENTE: o Asaas confirmou o pagamento ${paymentId}, ` +
+              `mas a venda ${sale.id} não existe mais. Conferir no painel do Asaas.`
+          );
+        } else if (fresh.status === 'cancelada') {
           this.logger.error(
             `DINHEIRO EM VENDA CANCELADA: o Asaas confirmou o pagamento ${paymentId}, ` +
               `mas a venda ${sale.id} está cancelada. Conferir se a cliente deve ser reembolsada.`
+          );
+        } else {
+          this.logger.error(
+            `PAGAMENTO EM VENDA ${fresh.status}: o Asaas confirmou o pagamento ${paymentId}, ` +
+              `mas a venda ${sale.id} não está aguardando pagamento (status: ${fresh.status}). ` +
+              'Conferir no painel do Asaas.'
           );
         }
         return null;

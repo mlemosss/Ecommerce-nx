@@ -443,16 +443,21 @@ describe('SalesService — webhook do Asaas', () => {
       const t = montar();
       t.prisma.sale.findFirst.mockResolvedValueOnce(venda('aguardando_pagamento'));
       t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+      t.tx.sale.findUnique.mockResolvedValueOnce({ status: 'concluida' });
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
 
       await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.toBeNull();
 
       expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+      log.mockRestore();
     });
 
     it('liquidacao tardia de venda ja concluida e ignorada em silencio', async () => {
       const t = montar();
       t.prisma.sale.findFirst.mockResolvedValueOnce(venda('concluida'));
       t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+      t.tx.sale.findUnique.mockResolvedValueOnce({ status: 'concluida' });
       const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
 
       await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.toBeNull();
@@ -466,12 +471,60 @@ describe('SalesService — webhook do Asaas', () => {
       const t = montar();
       t.prisma.sale.findFirst.mockResolvedValueOnce(venda('cancelada'));
       t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+      t.tx.sale.findUnique.mockResolvedValueOnce({ status: 'cancelada' });
       const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
 
       await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.toBeNull();
 
       expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
       expect(log).toHaveBeenCalledWith(expect.stringContaining('DINHEIRO EM VENDA CANCELADA'));
+      log.mockRestore();
+    });
+
+    it('venda cancelada ENTRE a leitura e a promocao: decide pelo status fresco, nao pelo snapshot', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('aguardando_pagamento'));
+      t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+      t.tx.sale.findUnique.mockResolvedValueOnce({ status: 'cancelada' });
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.toBeNull();
+
+      expect(t.tx.sale.findUnique).toHaveBeenCalledWith({
+        where: { id: 'sale-1' },
+        select: { status: true },
+      });
+      expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('DINHEIRO EM VENDA CANCELADA'));
+      log.mockRestore();
+    });
+
+    it('pagamento em venda em outro estado (conta_aberta) tambem grita no log e nao debita', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('aguardando_pagamento'));
+      t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+      t.tx.sale.findUnique.mockResolvedValueOnce({ status: 'conta_aberta' });
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.toBeNull();
+
+      expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('PAGAMENTO EM VENDA'));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('conta_aberta'));
+      log.mockRestore();
+    });
+
+    it('venda que sumiu entre a leitura e a promocao grita no log e nao debita', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('aguardando_pagamento'));
+      t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+      t.tx.sale.findUnique.mockResolvedValueOnce(null);
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.toBeNull();
+
+      expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('não existe mais'));
       log.mockRestore();
     });
 
