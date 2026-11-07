@@ -180,13 +180,25 @@ model Sale {
   id            String     @id @default(cuid())
   customerId    String?
   customer      Customer?  @relation(fields: [customerId], references: [id])
+  // Nome digitado na hora, sem criar cadastro: a venda de balcao nao precisa de
+  // `Customer`, so de saber para quem foi.
+  customerName     String?
+  // CPF, so preenchido quando a venda gera link de cartao: o Asaas nao cria
+  // cobranca sem ele.
+  customerDocument String?
   paymentMethod String
+  // concluida | conta_aberta | aguardando_pagamento | cancelada
   status        String     @default("concluida")
   installments  Int        @default(1)
   total         Float
+  asaasCustomerId String?
+  // E por aqui que o webhook acha a venda.
+  asaasPaymentId  String?
+  asaasInvoiceUrl String?
   createdAt     DateTime   @default(now())
   items         SaleItem[]
 
+  @@index([asaasPaymentId])
   @@map("sales")
 }
 
