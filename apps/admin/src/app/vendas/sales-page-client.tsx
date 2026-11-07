@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { TopBar } from '../../components/top-bar';
 import { api, ApiError } from '../../lib/api';
 import { formatPrice } from '../../lib/format';
+import { linkWhatsApp } from '../../lib/vendas-rapidas';
 import type { Customer, PaymentMethod, Product } from '../../lib/types';
 
 interface CartLine {
@@ -43,9 +44,20 @@ export function SalesPageClient() {
   const [installments, setInstallments] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [receipt, setReceipt] = useState<{ id: string; total: number; status: string } | null>(
-    null
-  );
+  // Nome livre: nao cria cadastro de cliente.
+  const [customerName, setCustomerName] = useState('');
+  // CPF so existe no caminho do link: o Asaas nao cria cobranca sem ele.
+  const [customerDocument, setCustomerDocument] = useState('');
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [copiado, setCopiado] = useState<boolean | null>(null);
+  const [receipt, setReceipt] = useState<{
+    id: string;
+    total: number;
+    status: string;
+    link: string | null;
+    nome: string;
+    telefone: string | null;
+  } | null>(null);
 
   useEffect(() => {
     api.get<Product[]>('/products').then(setProducts);
@@ -118,24 +130,69 @@ export function SalesPageClient() {
     }
   }
 
-  async function handleConfirm() {
+  async function copiar(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiado(true);
+      setTimeout(() => setCopiado(null), 2500);
+    } catch {
+      setCopiado(false);
+    }
+  }
+
+  /** `link: false` = "OK, pago"; `link: true` = gera o link de cartao do Asaas. */
+  async function enviar(link: boolean) {
     if (cart.length === 0) return;
-    if (openAccount && !customerId) {
+    if (!link && openAccount && !customerId) {
       setError('Selecione um cliente para deixar a conta em aberto.');
       return;
     }
+    if (link && openAccount) {
+      setError('Link de pagamento e conta em aberto não combinam: desmarque "Deixar conta em aberto".');
+      return;
+    }
+    const selecionada = customers.find((c) => c.id === customerId);
+    const nome = customerName.trim() || selecionada?.name || '';
+    if (link && !nome) {
+      setError('Informe o nome da cliente para gerar o link.');
+      return;
+    }
+    if (link && customerDocument.replace(/\D/g, '').length < 11) {
+      setError('Informe o CPF da cliente. O Asaas não cria cobrança sem CPF.');
+      return;
+    }
+
     setSubmitting(true);
     setError('');
     try {
-      const sale = await api.post<{ id: string; total: number; status: string }>('/sales', {
+      const sale = await api.post<{
+        id: string;
+        total: number;
+        status: string;
+        asaasInvoiceUrl?: string | null;
+      }>('/sales', {
         customerId: customerId || undefined,
-        paymentMethod: payment,
-        status: openAccount ? 'conta_aberta' : 'concluida',
-        installments: payment === 'cartao' ? installments : 1,
+        customerName: nome || undefined,
+        customerDocument: link ? customerDocument : undefined,
+        paymentLink: link || undefined,
+        paymentMethod: link ? 'cartao' : payment,
+        status: link ? undefined : openAccount ? 'conta_aberta' : 'concluida',
+        installments: link || payment === 'cartao' ? installments : 1,
         items: cart.map((l) => ({ productVariantId: l.variantId, quantity: l.quantity })),
       });
-      setReceipt(sale);
+      setReceipt({
+        id: sale.id,
+        total: sale.total,
+        status: sale.status,
+        link: sale.asaasInvoiceUrl ?? null,
+        nome,
+        telefone: selecionada?.phone ?? null,
+      });
       setCart([]);
+      setCustomerName('');
+      setCustomerDocument('');
+      setLinkOpen(false);
+      setCopiado(null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Erro ao registrar venda');
     } finally {
@@ -154,9 +211,44 @@ export function SalesPageClient() {
             </svg>
           </div>
           <p className="page-title">
-            {receipt.status === 'conta_aberta' ? 'Conta aberta!' : 'Venda concluída!'}
+            {receipt.link
+              ? 'Link gerado!'
+              : receipt.status === 'conta_aberta'
+                ? 'Conta aberta!'
+                : 'Venda concluída!'}
           </p>
           <p className="text-black/60">Total: {formatPrice(receipt.total)}</p>
+
+          {receipt.link && (
+            <div className="mt-2 w-full max-w-sm space-y-2 text-left">
+              <p className="text-xs text-black/60">
+                A venda fica aguardando o pagamento. A peça só sai do estoque quando o cartão for
+                aprovado.
+              </p>
+              <input readOnly value={receipt.link} onFocus={(e) => e.currentTarget.select()} className="input-field" />
+              <div className="flex gap-2">
+                <button type="button" onClick={() => copiar(receipt.link as string)} className="btn-secondary flex-1 !py-2 text-sm">
+                  {copiado ? 'Copiado' : 'Copiar link'}
+                </button>
+                {linkWhatsApp(receipt.telefone, receipt.nome, receipt.link) && (
+                  <a
+                    href={linkWhatsApp(receipt.telefone, receipt.nome, receipt.link) as string}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn-secondary flex-1 !py-2 text-center text-sm"
+                  >
+                    Enviar no WhatsApp
+                  </a>
+                )}
+              </div>
+              {copiado === false && (
+                <p className="text-xs text-red-600">
+                  Não consegui copiar sozinho: toque e segure no link acima para copiar.
+                </p>
+              )}
+            </div>
+          )}
+
           <button type="button" onClick={() => setReceipt(null)} className="btn-primary mt-4">
             Nova venda
           </button>
@@ -294,6 +386,18 @@ export function SalesPageClient() {
           )}
         </div>
 
+        {!customerId && (
+          <div className="mt-4">
+            <label className="mb-1 block text-sm font-semibold">Nome da cliente (opcional)</label>
+            <input
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+              placeholder="Só para saber de quem foi a venda"
+              className="input-field"
+            />
+          </div>
+        )}
+
         <div className="mt-4">
           <label className="mb-2 block text-sm font-semibold">Forma de pagamento</label>
           <div className="flex flex-wrap gap-2">
@@ -301,7 +405,11 @@ export function SalesPageClient() {
               <button
                 key={option.value}
                 type="button"
-                onClick={() => setPayment(option.value)}
+                onClick={() => {
+                  setPayment(option.value);
+                  // O link e so de cartao: trocar a forma de pagamento o desfaz.
+                  if (option.value !== 'cartao') setLinkOpen(false);
+                }}
                 className={`rounded-full border px-4 py-2 text-sm font-medium ${
                   payment === option.value ? 'border-ink bg-ink text-white' : 'border-black/10'
                 }`}
@@ -345,13 +453,45 @@ export function SalesPageClient() {
           <span className="text-xl font-bold">{formatPrice(total)}</span>
         </div>
 
+        {linkOpen && (
+          <div className="mt-4">
+            <label className="mb-1 block text-sm font-semibold">CPF da cliente</label>
+            <input
+              inputMode="numeric"
+              value={customerDocument}
+              onChange={(e) => setCustomerDocument(e.target.value)}
+              placeholder="000.000.000-00"
+              className="input-field"
+            />
+            <p className="mt-1 text-xs text-black/50">
+              O Asaas não cria a cobrança sem CPF. Escolha as parcelas acima antes de gerar o link.
+            </p>
+          </div>
+        )}
+
         <button
           type="button"
           disabled={cart.length === 0 || submitting}
-          onClick={handleConfirm}
+          onClick={() => enviar(false)}
           className="btn-primary mt-4 w-full"
         >
-          {submitting ? 'Registrando...' : openAccount ? 'Abrir conta' : 'Confirmar venda'}
+          {submitting && !linkOpen ? 'Registrando...' : openAccount ? 'Abrir conta' : 'OK — pago'}
+        </button>
+        <button
+          type="button"
+          disabled={cart.length === 0 || submitting}
+          onClick={() => {
+            if (!linkOpen) {
+              setLinkOpen(true);
+              setPayment('cartao');
+              setError('');
+              return;
+            }
+            enviar(true);
+          }}
+          className="btn-secondary mt-2 w-full"
+        >
+          {submitting && linkOpen ? 'Gerando link...' : linkOpen ? 'Gerar link agora' : 'Gerar link de cartão'}
         </button>
       </div>
     </div>
