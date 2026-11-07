@@ -360,20 +360,33 @@ export class ProductsService {
   }
 
   /**
-   * Apaga todo o catálogo atual (produtos, variações e vendas ligadas a eles)
-   * e insere os produtos informados no lugar. Operação destrutiva e irreversível,
-   * pensada para reset completo do catálogo a partir de um inventário real.
+   * Apaga todo o catálogo atual (produtos e variações) e insere os produtos
+   * informados no lugar. Operação destrutiva e irreversível, pensada para reset
+   * completo do catálogo a partir de um inventário real.
+   *
+   * Recusa quando existe venda rápida registrada. A versão anterior apagava TODAS
+   * as vendas (`sale.deleteMany`) para conseguir apagar os produtos — `SaleItem`
+   * tem FK para `ProductVariant` —, e sem devolver estoque nem deixar rastro. O
+   * serviço já recusa apagar variação e produto com venda; esta era a exceção.
    */
   async replaceCatalog(dto: ReplaceCatalogDto) {
     if (!dto.confirmDeleteAll) {
       throw new BadRequestException(
-        'Envie confirmDeleteAll=true para confirmar a substituição total do catálogo (apaga produtos, variações e vendas ligadas a eles).'
+        'Envie confirmDeleteAll=true para confirmar a substituição total do catálogo (apaga produtos e variações).'
+      );
+    }
+
+    const itensDeVenda = await this.prisma.saleItem.count();
+    if (itensDeVenda > 0) {
+      throw new BadRequestException(
+        `Não dá para substituir o catálogo inteiro: há ${itensDeVenda} item(ns) de venda rápida ligados aos produtos atuais, ` +
+          'e apagar o catálogo apagaria esse histórico de vendas. Ajuste os produtos pelo cadastro ' +
+          'ou use a importação por planilha, que atualiza o que já existe sem apagar nada.'
       );
     }
 
     return this.prisma.$transaction(
       async (tx) => {
-        await tx.sale.deleteMany({});
         await tx.product.deleteMany({});
 
         const created = [];
