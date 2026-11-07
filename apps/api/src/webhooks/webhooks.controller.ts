@@ -1,6 +1,8 @@
 import { Body, Controller, Headers, Logger, Post, UnauthorizedException } from '@nestjs/common';
 import { Public } from '../auth/public.decorator';
 import { OrdersService } from '../orders/orders.service';
+import { SalesService } from '../sales/sales.service';
+import { saleIdFromReference } from '../sales/sale-rules';
 
 const PAID_EVENTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED']);
 const CANCELLED_EVENTS = new Set([
@@ -26,7 +28,10 @@ interface AsaasWebhookBody {
 export class WebhooksController {
   private readonly logger = new Logger(WebhooksController.name);
 
-  constructor(private readonly ordersService: OrdersService) {}
+  constructor(
+    private readonly ordersService: OrdersService,
+    private readonly salesService: SalesService
+  ) {}
 
   @Public()
   @Post('asaas')
@@ -50,17 +55,31 @@ export class WebhooksController {
     }
 
     const paymentId = body.payment?.id;
-    if (paymentId) {
-      if (PAID_EVENTS.has(body.event)) {
+    const handled =
+      PAID_EVENTS.has(body.event) || body.event === EXPIRED_EVENT || CANCELLED_EVENTS.has(body.event);
+
+    if (paymentId && handled) {
+      const reference = body.payment?.externalReference ?? undefined;
+
+      // Venda rapida (balcao) ou pedido do site? O prefixo `sale:` diz; sem ele,
+      // a cobranca ainda pode ser de uma venda cujo vinculo ja foi gravado.
+      const isSale =
+        saleIdFromReference(reference) !== null ||
+        (await this.salesService.existsByAsaasPaymentId(paymentId));
+
+      if (isSale) {
+        if (PAID_EVENTS.has(body.event)) {
+          await this.salesService.markPaidByAsaasPaymentId(paymentId, reference);
+        } else {
+          await this.salesService.markCancelledByAsaasPaymentId(paymentId, reference);
+        }
+      } else if (PAID_EVENTS.has(body.event)) {
         // O externalReference (id do pedido) vai junto: é a rede para o caso de o
         // vínculo não ter sido gravado no checkout.
-        await this.ordersService.markPaidByAsaasPaymentId(
-          paymentId,
-          body.payment?.externalReference ?? undefined
-        );
+        await this.ordersService.markPaidByAsaasPaymentId(paymentId, reference);
       } else if (body.event === EXPIRED_EVENT) {
         await this.ordersService.markCancelledByAsaasPaymentId(paymentId, { expired: true });
-      } else if (CANCELLED_EVENTS.has(body.event)) {
+      } else {
         await this.ordersService.markCancelledByAsaasPaymentId(paymentId);
       }
     }

@@ -1,0 +1,95 @@
+import { WebhooksController } from './webhooks.controller';
+
+/**
+ * O webhook so sabia achar `Order`. Cobranca de venda rapida leva
+ * `externalReference: "sale:<id>"` e precisa ir para o SalesService; pedido
+ * continua exatamente como era.
+ */
+function montar(opcoes: { vendaPorPagamento?: boolean } = {}) {
+  const orders = {
+    markPaidByAsaasPaymentId: jest.fn(async () => null),
+    markCancelledByAsaasPaymentId: jest.fn(async () => null),
+  };
+  const sales = {
+    existsByAsaasPaymentId: jest.fn(async () => opcoes.vendaPorPagamento ?? false),
+    markPaidByAsaasPaymentId: jest.fn(async () => null),
+    markCancelledByAsaasPaymentId: jest.fn(async () => true),
+  };
+  const controller = new WebhooksController(orders as never, sales as never);
+  const receber = (event: string, referencia?: string | null) =>
+    controller.handleAsaas('token-teste', { event, payment: { id: 'pay_1', externalReference: referencia } });
+  return { orders, sales, receber };
+}
+
+describe('WebhooksController — despacho', () => {
+  const tokenOriginal = process.env.ASAAS_WEBHOOK_TOKEN;
+  beforeEach(() => {
+    process.env.ASAAS_WEBHOOK_TOKEN = 'token-teste';
+  });
+  afterAll(() => {
+    if (tokenOriginal === undefined) delete process.env.ASAAS_WEBHOOK_TOKEN;
+    else process.env.ASAAS_WEBHOOK_TOKEN = tokenOriginal;
+  });
+
+  it('referencia sale:<id> vai para vendas e nao toca em pedidos', async () => {
+    const t = montar();
+
+    await t.receber('PAYMENT_CONFIRMED', 'sale:abc');
+
+    expect(t.sales.markPaidByAsaasPaymentId).toHaveBeenCalledWith('pay_1', 'sale:abc');
+    expect(t.orders.markPaidByAsaasPaymentId).not.toHaveBeenCalled();
+  });
+
+  it('PAYMENT_RECEIVED (liquidacao) de venda tambem vai para vendas', async () => {
+    const t = montar();
+
+    await t.receber('PAYMENT_RECEIVED', 'sale:abc');
+
+    expect(t.sales.markPaidByAsaasPaymentId).toHaveBeenCalled();
+  });
+
+  it('sem prefixo mas com cobranca conhecida de venda: vai para vendas', async () => {
+    const t = montar({ vendaPorPagamento: true });
+
+    await t.receber('PAYMENT_CONFIRMED', undefined);
+
+    expect(t.sales.markPaidByAsaasPaymentId).toHaveBeenCalledWith('pay_1', undefined);
+    expect(t.orders.markPaidByAsaasPaymentId).not.toHaveBeenCalled();
+  });
+
+  it('pedido segue como sempre (id cru no externalReference)', async () => {
+    const t = montar();
+
+    await t.receber('PAYMENT_CONFIRMED', 'cmpedido1');
+
+    expect(t.orders.markPaidByAsaasPaymentId).toHaveBeenCalledWith('pay_1', 'cmpedido1');
+    expect(t.sales.markPaidByAsaasPaymentId).not.toHaveBeenCalled();
+  });
+
+  it('vencimento de venda cancela pela via de vendas', async () => {
+    const t = montar();
+
+    await t.receber('PAYMENT_OVERDUE', 'sale:abc');
+
+    expect(t.sales.markCancelledByAsaasPaymentId).toHaveBeenCalledWith('pay_1', 'sale:abc');
+    expect(t.orders.markCancelledByAsaasPaymentId).not.toHaveBeenCalled();
+  });
+
+  it('estorno de pedido continua indo para pedidos', async () => {
+    const t = montar();
+
+    await t.receber('PAYMENT_REFUNDED', 'cmpedido1');
+
+    expect(t.orders.markCancelledByAsaasPaymentId).toHaveBeenCalledWith('pay_1');
+    expect(t.sales.markCancelledByAsaasPaymentId).not.toHaveBeenCalled();
+  });
+
+  it('evento que a loja nao trata nem consulta o banco de vendas', async () => {
+    const t = montar();
+
+    await expect(t.receber('PAYMENT_CREATED', 'sale:abc')).resolves.toEqual({ received: true });
+
+    expect(t.sales.existsByAsaasPaymentId).not.toHaveBeenCalled();
+    expect(t.sales.markPaidByAsaasPaymentId).not.toHaveBeenCalled();
+  });
+});

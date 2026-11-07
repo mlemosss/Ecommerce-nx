@@ -9,7 +9,12 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AsaasService } from '../asaas/asaas.service';
 import { CreateSaleDto, UpdateSaleStatusDto } from './dto/sale.dto';
-import { saleReference, stockMoveFor, validateSaleRequest } from './sale-rules';
+import {
+  saleIdFromReference,
+  saleReference,
+  stockMoveFor,
+  validateSaleRequest,
+} from './sale-rules';
 import { debitStock, returnStock } from './sale-stock';
 
 const SALE_INCLUDE: Prisma.SaleInclude = {
@@ -212,5 +217,102 @@ export class SalesService {
 
       return tx.sale.findUnique({ where: { id }, include: SALE_INCLUDE });
     });
+  }
+
+  /** Ha venda com esta cobranca? Decide para onde o webhook do Asaas despacha. */
+  async existsByAsaasPaymentId(paymentId: string): Promise<boolean> {
+    return (await this.prisma.sale.count({ where: { asaasPaymentId: paymentId } })) > 0;
+  }
+
+  /**
+   * Pelo id da cobranca; se o vinculo nao foi gravado (a gravacao pos-cobranca
+   * falhou), pelo `externalReference` com prefixo `sale:`. Referencia de pedido
+   * nao e procurada aqui.
+   */
+  private async findByPayment(paymentId: string, externalReference?: string) {
+    const bound = await this.prisma.sale.findFirst({
+      where: { asaasPaymentId: paymentId },
+      include: { items: true },
+    });
+    if (bound) return bound;
+
+    const id = saleIdFromReference(externalReference);
+    if (!id) return null;
+    return this.prisma.sale.findUnique({ where: { id }, include: { items: true } });
+  }
+
+  /**
+   * Pagamento confirmado: a venda sai de `aguardando_pagamento` e a peca sai do
+   * estoque.
+   *
+   * A trava e o `updateMany` condicional, que so promove a partir de
+   * `aguardando_pagamento`. Sem ela, o PAYMENT_RECEIVED da liquidacao do cartao
+   * (~30 dias depois, uma vez por parcela) ressuscitaria uma venda cancelada nesse
+   * meio tempo e debitaria o estoque de novo.
+   *
+   * Estoque insuficiente NAO recusa: o dinheiro ja entrou. Debita tudo, negativa
+   * o saldo e grita no log (`debitStock` com 'negativar').
+   */
+  async markPaidByAsaasPaymentId(paymentId: string, externalReference?: string) {
+    const sale = await this.findByPayment(paymentId, externalReference);
+    if (!sale) {
+      this.logger.error(
+        `Pagamento ${paymentId} confirmado no Asaas, mas nenhuma venda foi encontrada ` +
+          `(referência: ${externalReference ?? 'nenhuma'}). Conferir no painel do Asaas.`
+      );
+      return null;
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.sale.updateMany({
+        where: { id: sale.id, status: 'aguardando_pagamento' },
+        data: {
+          status: 'concluida',
+          // Grava o vinculo que faltava, se a venda foi achada pela referencia.
+          ...(sale.asaasPaymentId ? {} : { asaasPaymentId: paymentId }),
+        },
+      });
+
+      if (count === 0) {
+        // Dinheiro recebido numa venda que ja estava cancelada: nao ressuscita e
+        // nao debita, mas precisa de gente olhando (devolver ou refazer a venda).
+        if (sale.status === 'cancelada') {
+          this.logger.error(
+            `DINHEIRO EM VENDA CANCELADA: o Asaas confirmou o pagamento ${paymentId}, ` +
+              `mas a venda ${sale.id} está cancelada. Conferir se a cliente deve ser reembolsada.`
+          );
+        }
+        return null;
+      }
+
+      await debitStock(tx, sale.items, 'negativar');
+      return tx.sale.findUnique({ where: { id: sale.id }, include: SALE_INCLUDE });
+    });
+  }
+
+  /**
+   * Cobranca vencida, estornada ou excluida. Cancela so quem ainda aguardava: nao
+   * ha estoque a devolver (nunca saiu). Venda ja concluida nao e desfeita por
+   * evento do Asaas, e isso fica no log.
+   */
+  async markCancelledByAsaasPaymentId(paymentId: string, externalReference?: string): Promise<boolean> {
+    const sale = await this.findByPayment(paymentId, externalReference);
+    if (!sale) {
+      this.logger.warn(`Cobrança ${paymentId} cancelada no Asaas, mas nenhuma venda foi encontrada.`);
+      return false;
+    }
+    if (sale.status !== 'aguardando_pagamento') {
+      this.logger.warn(
+        `Evento de cancelamento do Asaas ignorado: a venda ${sale.id} está ${sale.status}. ` +
+          'Desfazer uma venda já fechada é decisão sua; conferir no Asaas.'
+      );
+      return false;
+    }
+
+    const { count } = await this.prisma.sale.updateMany({
+      where: { id: sale.id, status: 'aguardando_pagamento' },
+      data: { status: 'cancelada' },
+    });
+    return count > 0;
   }
 }

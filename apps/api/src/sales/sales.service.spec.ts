@@ -386,3 +386,167 @@ describe('SalesService.updateStatus', () => {
     );
   });
 });
+
+describe('SalesService — webhook do Asaas', () => {
+  const venda = (status: string, extra: Record<string, unknown> = {}) => ({
+    id: 'sale-1',
+    status,
+    asaasPaymentId: 'pay_1',
+    items: [{ productVariantId: 'v1', quantity: 2 }],
+    ...extra,
+  });
+
+  describe('markPaidByAsaasPaymentId', () => {
+    it('confirma a venda que aguardava e debita as pecas uma vez', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('aguardando_pagamento'));
+
+      await t.service.markPaidByAsaasPaymentId('pay_1');
+
+      expect(t.tx.productVariant.updateMany).toHaveBeenCalledTimes(1);
+      expect(t.tx.productVariant.updateMany).toHaveBeenCalledWith({
+        where: { id: 'v1', stock: { gte: 2 } },
+        data: { stock: { decrement: 2 } },
+      });
+    });
+
+    it('so promove a partir de aguardando_pagamento (a trava)', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('aguardando_pagamento'));
+
+      await t.service.markPaidByAsaasPaymentId('pay_1');
+
+      expect(t.tx.sale.updateMany).toHaveBeenCalledWith({
+        where: { id: 'sale-1', status: 'aguardando_pagamento' },
+        data: { status: 'concluida' },
+      });
+    });
+
+    it('com estoque insuficiente nao recusa o pagamento: debita tudo e deixa o saldo negativo', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('aguardando_pagamento'));
+      t.tx.productVariant.updateMany.mockResolvedValueOnce({ count: 0 });
+      t.tx.productVariant.findUnique.mockResolvedValueOnce({ ...VARIANTE, stock: 1 });
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.not.toBeUndefined();
+
+      expect(t.tx.productVariant.update).toHaveBeenCalledWith({
+        where: { id: 'v1' },
+        data: { stock: { decrement: 2 } },
+      });
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('VENDA ACIMA DO ESTOQUE'));
+      log.mockRestore();
+    });
+
+    it('evento repetido (outro evento ja promoveu) nao debita de novo', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('aguardando_pagamento'));
+      t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+
+      await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.toBeNull();
+
+      expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('liquidacao tardia de venda ja concluida e ignorada em silencio', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('concluida'));
+      t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.toBeNull();
+
+      expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it('pagamento em venda CANCELADA nao ressuscita nem debita, e vai para o log como erro', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('cancelada'));
+      t.tx.sale.updateMany.mockResolvedValueOnce({ count: 0 });
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      await expect(t.service.markPaidByAsaasPaymentId('pay_1')).resolves.toBeNull();
+
+      expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('DINHEIRO EM VENDA CANCELADA'));
+      log.mockRestore();
+    });
+
+    it('acha a venda pelo externalReference quando o vinculo nao foi gravado', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(null);
+      t.prisma.sale.findUnique.mockResolvedValueOnce(venda('aguardando_pagamento', { asaasPaymentId: null }));
+
+      await t.service.markPaidByAsaasPaymentId('pay_9', 'sale:sale-1');
+
+      expect(t.prisma.sale.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'sale-1' } })
+      );
+      // Grava o vinculo que faltava.
+      expect(t.tx.sale.updateMany).toHaveBeenCalledWith({
+        where: { id: 'sale-1', status: 'aguardando_pagamento' },
+        data: { status: 'concluida', asaasPaymentId: 'pay_9' },
+      });
+    });
+
+    it('referencia de pedido (sem prefixo) nao e procurada como venda', async () => {
+      const t = montar();
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      await expect(t.service.markPaidByAsaasPaymentId('pay_9', 'cmpedido1')).resolves.toBeNull();
+
+      expect(t.prisma.sale.findUnique).not.toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it('pagamento sem venda correspondente grita no log e devolve null', async () => {
+      const t = montar();
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      await expect(t.service.markPaidByAsaasPaymentId('pay_x')).resolves.toBeNull();
+
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('nenhuma venda'));
+      log.mockRestore();
+    });
+  });
+
+  describe('markCancelledByAsaasPaymentId', () => {
+    it('cancela quem ainda aguardava e nao mexe no estoque (nunca saiu)', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('aguardando_pagamento'));
+
+      await expect(t.service.markCancelledByAsaasPaymentId('pay_1')).resolves.toBe(true);
+
+      expect(t.prisma.sale.updateMany).toHaveBeenCalledWith({
+        where: { id: 'sale-1', status: 'aguardando_pagamento' },
+        data: { status: 'cancelada' },
+      });
+      expect(t.tx.productVariant.update).not.toHaveBeenCalled();
+    });
+
+    it('nunca cancela venda ja concluida: desfazer venda paga e decisao de gente', async () => {
+      const t = montar();
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('concluida'));
+      const aviso = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+      await expect(t.service.markCancelledByAsaasPaymentId('pay_1')).resolves.toBe(false);
+
+      expect(t.prisma.sale.updateMany).not.toHaveBeenCalled();
+      aviso.mockRestore();
+    });
+  });
+
+  describe('existsByAsaasPaymentId', () => {
+    it('diz se ha venda com esta cobranca', async () => {
+      const t = montar();
+      t.prisma.sale.count.mockResolvedValueOnce(1);
+
+      await expect(t.service.existsByAsaasPaymentId('pay_1')).resolves.toBe(true);
+      expect(t.prisma.sale.count).toHaveBeenCalledWith({ where: { asaasPaymentId: 'pay_1' } });
+      await expect(t.service.existsByAsaasPaymentId('pay_2')).resolves.toBe(false);
+    });
+  });
+});
