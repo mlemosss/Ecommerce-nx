@@ -1,14 +1,14 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { SalesService } from './sales.service';
-import { CreateSaleDto, UpdateSaleStatusDto } from './dto/sale.dto';
+import { CreateSaleDto, FindSalesQueryDto, UpdateSaleStatusDto } from './dto/sale.dto';
 
 @Controller('sales')
 export class SalesController {
   constructor(private readonly salesService: SalesService) {}
 
   @Get()
-  findAll() {
-    return this.salesService.findAll();
+  findAll(@Query() query: FindSalesQueryDto) {
+    return this.salesService.findAll(query);
   }
 
   @Get(':id')

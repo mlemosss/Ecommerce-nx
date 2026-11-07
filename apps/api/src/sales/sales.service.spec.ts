@@ -603,3 +603,55 @@ describe('SalesService — webhook do Asaas', () => {
     });
   });
 });
+
+describe('SalesService.findAll', () => {
+  function chamada(t: ReturnType<typeof montar>) {
+    return t.prisma.sale.findMany.mock.calls[0][0] as unknown as Record<string, unknown>;
+  }
+
+  it('sem filtros devolve tudo, mais recentes primeiro', async () => {
+    const t = montar();
+
+    await t.service.findAll();
+
+    expect(chamada(t)).toMatchObject({ where: {}, orderBy: { createdAt: 'desc' } });
+    expect(chamada(t)).not.toHaveProperty('take');
+  });
+
+  it('filtra por uma lista de status', async () => {
+    const t = montar();
+
+    await t.service.findAll({ status: 'aguardando_pagamento,conta_aberta' });
+
+    expect(chamada(t).where).toEqual({ status: { in: ['aguardando_pagamento', 'conta_aberta'] } });
+  });
+
+  it('status so com lixo nao vira "sem filtro": devolve nada', async () => {
+    const t = montar();
+
+    await t.service.findAll({ status: 'xpto' });
+
+    expect(chamada(t).where).toEqual({ status: { in: [] } });
+  });
+
+  it('busca pelo nome digitado ou pelo nome do cliente cadastrado, sem diferenciar maiuscula', async () => {
+    const t = montar();
+
+    await t.service.findAll({ q: ' maria ' });
+
+    expect(chamada(t).where).toEqual({
+      OR: [
+        { customerName: { contains: 'maria', mode: 'insensitive' } },
+        { customer: { name: { contains: 'maria', mode: 'insensitive' } } },
+      ],
+    });
+  });
+
+  it('respeita o limite', async () => {
+    const t = montar();
+
+    await t.service.findAll({ limit: 50 });
+
+    expect(chamada(t)).toMatchObject({ take: 50 });
+  });
+});

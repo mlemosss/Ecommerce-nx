@@ -8,8 +8,9 @@ import {
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AsaasService } from '../asaas/asaas.service';
-import { CreateSaleDto, UpdateSaleStatusDto } from './dto/sale.dto';
+import { CreateSaleDto, FindSalesQueryDto, UpdateSaleStatusDto } from './dto/sale.dto';
 import {
+  parseSaleStatuses,
   saleIdFromReference,
   saleReference,
   stockMoveFor,
@@ -42,8 +43,31 @@ export class SalesService {
     private readonly asaas: AsaasService
   ) {}
 
-  findAll() {
-    return this.prisma.sale.findMany({ include: SALE_INCLUDE, orderBy: { createdAt: 'desc' } });
+  /**
+   * Os mesmos filtros de `GET /orders` (status, busca, limite), para a tela de
+   * Pedidos intercalar as duas listas. Sem parametros, devolve tudo.
+   *
+   * `status` presente mas sem nenhum valor valido filtra para NADA: tratar como
+   * "sem filtro" devolveria todas as vendas a quem pediu um status que nao existe.
+   */
+  findAll(query: FindSalesQueryDto = {}) {
+    const where: Prisma.SaleWhereInput = {};
+    if (query.status !== undefined) where.status = { in: parseSaleStatuses(query.status) };
+
+    const q = query.q?.trim();
+    if (q) {
+      where.OR = [
+        { customerName: { contains: q, mode: 'insensitive' } },
+        { customer: { name: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
+
+    return this.prisma.sale.findMany({
+      where,
+      include: SALE_INCLUDE,
+      orderBy: { createdAt: 'desc' },
+      ...(query.limit ? { take: query.limit } : {}),
+    });
   }
 
   async findOne(id: string) {
