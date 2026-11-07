@@ -5,7 +5,6 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
-  IsNumber,
   IsOptional,
   IsString,
   Max,
@@ -18,7 +17,7 @@ export class SaleItemDto {
   @IsString()
   productVariantId!: string;
 
-  @IsNumber()
+  @IsInt()
   @Min(1)
   quantity!: number;
 }

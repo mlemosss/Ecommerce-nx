@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { WebhooksController } from './webhooks.controller';
 
 /**
@@ -66,13 +67,39 @@ describe('WebhooksController — despacho', () => {
     expect(t.sales.markPaidByAsaasPaymentId).not.toHaveBeenCalled();
   });
 
-  it('vencimento de venda cancela pela via de vendas', async () => {
+  it('vencimento de venda NAO cancela: so avisa no log e segue aguardando', async () => {
     const t = montar();
+    const aviso = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
 
     await t.receber('PAYMENT_OVERDUE', 'sale:abc');
 
-    expect(t.sales.markCancelledByAsaasPaymentId).toHaveBeenCalledWith('pay_1', 'sale:abc');
+    expect(t.sales.markCancelledByAsaasPaymentId).not.toHaveBeenCalled();
     expect(t.orders.markCancelledByAsaasPaymentId).not.toHaveBeenCalled();
+    expect(aviso).toHaveBeenCalledWith(expect.stringContaining('pay_1'));
+    expect(aviso).toHaveBeenCalledWith(expect.stringContaining('sale:abc'));
+    aviso.mockRestore();
+  });
+
+  it.each(['PAYMENT_REFUNDED', 'PAYMENT_DELETED', 'PAYMENT_CHARGEBACK_REQUESTED'])(
+    '%s de venda continua indo para o cancelamento de vendas',
+    async (evento) => {
+      const t = montar();
+
+      await t.receber(evento, 'sale:abc');
+
+      expect(t.sales.markCancelledByAsaasPaymentId).toHaveBeenCalledWith('pay_1', 'sale:abc');
+      expect(t.orders.markCancelledByAsaasPaymentId).not.toHaveBeenCalled();
+    }
+  );
+
+  it('vencimento de pedido cancela como expirado e nao toca em vendas', async () => {
+    const t = montar();
+
+    await t.receber('PAYMENT_OVERDUE', 'cmpedido1');
+
+    expect(t.orders.markCancelledByAsaasPaymentId).toHaveBeenCalledWith('pay_1', { expired: true });
+    expect(t.sales.markCancelledByAsaasPaymentId).not.toHaveBeenCalled();
+    expect(t.sales.markPaidByAsaasPaymentId).not.toHaveBeenCalled();
   });
 
   it('estorno de pedido continua indo para pedidos', async () => {

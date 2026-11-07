@@ -32,6 +32,7 @@ describe('ProductsService.replaceCatalog', () => {
     await expect(erro).rejects.toThrow(BadRequestException);
     await expect(erro).rejects.toThrow(/3 item\(ns\) de venda/);
     await expect(erro).rejects.toThrow(/histórico/);
+    await expect(erro).rejects.toThrow(/canceladas/);
     expect(t.prisma.$transaction).not.toHaveBeenCalled();
     expect(t.tx.product.deleteMany).not.toHaveBeenCalled();
   });

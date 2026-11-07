@@ -369,6 +369,23 @@ describe('SalesService.updateStatus', () => {
     expect(t.tx.productVariant.update).not.toHaveBeenCalled();
   });
 
+  it.each(['concluida', 'conta_aberta'] as const)(
+    'venda que aguarda o link nao vai para %s na mao: o link segue vivo e o dinheiro cairia sem rastro',
+    async (destino) => {
+      const t = com('aguardando_pagamento');
+
+      const erro = await t.service.updateStatus('sale-1', { status: destino }).catch((e) => e);
+
+      expect(erro).toBeInstanceOf(BadRequestException);
+      expect((erro as Error).message).toBe(
+        'Esta venda espera o pagamento do link: confirme no Asaas ou cancele a venda e refaça.'
+      );
+      expect(t.tx.sale.updateMany).not.toHaveBeenCalled();
+      expect(t.tx.productVariant.updateMany).not.toHaveBeenCalled();
+      expect(t.tx.productVariant.update).not.toHaveBeenCalled();
+    }
+  );
+
   it('mesmo status e um no-op: nenhuma escrita', async () => {
     const t = com('cancelada');
 
@@ -580,14 +597,38 @@ describe('SalesService — webhook do Asaas', () => {
       expect(t.tx.productVariant.update).not.toHaveBeenCalled();
     });
 
-    it('nunca cancela venda ja concluida: desfazer venda paga e decisao de gente', async () => {
+    it.each(['concluida', 'conta_aberta'])(
+      'estorno em venda %s: nao desfaz e grita no log de erro (o dinheiro saiu, gente precisa olhar)',
+      async (status) => {
+        const t = montar();
+        t.prisma.sale.findFirst.mockResolvedValueOnce(venda(status));
+        const erro = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+        const aviso = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+        await expect(t.service.markCancelledByAsaasPaymentId('pay_1')).resolves.toBe(false);
+
+        expect(t.prisma.sale.updateMany).not.toHaveBeenCalled();
+        expect(erro).toHaveBeenCalledWith(expect.stringContaining('sale-1'));
+        expect(erro).toHaveBeenCalledWith(expect.stringMatching(/faturamento|dinheiro/i));
+        expect(aviso).not.toHaveBeenCalled();
+        erro.mockRestore();
+        aviso.mockRestore();
+      }
+    );
+
+    it('venda ja cancelada: so um aviso, nada a fazer e a linha fica intacta', async () => {
       const t = montar();
-      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('concluida'));
+      t.prisma.sale.findFirst.mockResolvedValueOnce(venda('cancelada'));
+      const erro = jest.spyOn(Logger.prototype, 'error').mockImplementation();
       const aviso = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
 
       await expect(t.service.markCancelledByAsaasPaymentId('pay_1')).resolves.toBe(false);
 
       expect(t.prisma.sale.updateMany).not.toHaveBeenCalled();
+      expect(erro).not.toHaveBeenCalled();
+      expect(aviso).toHaveBeenCalledWith(expect.stringMatching(/já está cancelada/));
+      expect(aviso).not.toHaveBeenCalledWith(expect.stringContaining('decisão sua'));
+      erro.mockRestore();
       aviso.mockRestore();
     });
   });

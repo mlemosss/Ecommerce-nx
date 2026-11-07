@@ -379,7 +379,7 @@ export class ProductsService {
     const itensDeVenda = await this.prisma.saleItem.count();
     if (itensDeVenda > 0) {
       throw new BadRequestException(
-        `Não dá para substituir o catálogo inteiro: há ${itensDeVenda} item(ns) de venda rápida ligados aos produtos atuais, ` +
+        `Não dá para substituir o catálogo inteiro: há ${itensDeVenda} item(ns) de venda rápida (inclusive de vendas canceladas) ligados aos produtos atuais, ` +
           'e apagar o catálogo apagaria esse histórico de vendas. Ajuste os produtos pelo cadastro ' +
           'ou use a importação por planilha, que atualiza o que já existe sem apagar nada.'
       );

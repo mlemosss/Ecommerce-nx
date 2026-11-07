@@ -223,6 +223,16 @@ export class SalesService {
       const sale = await tx.sale.findUnique({ where: { id }, include: { items: true } });
       if (!sale) throw new NotFoundException('Venda não encontrada');
 
+      // Venda com link pendente so sai desse estado por duas portas: o pagamento
+      // confirmado pelo Asaas ou o cancelamento. Fechar na mao debitaria o estoque
+      // com a cobranca ainda viva, e o pagamento que chegasse depois cairia no ramo
+      // silencioso de venda concluida, sem rastro de que o dinheiro entrou.
+      if (sale.status === 'aguardando_pagamento' && dto.status !== 'cancelada') {
+        throw new BadRequestException(
+          'Esta venda espera o pagamento do link: confirme no Asaas ou cancele a venda e refaça.'
+        );
+      }
+
       if (sale.status !== dto.status) {
         const { count } = await tx.sale.updateMany({
           where: { id, status: sale.status },
@@ -337,9 +347,10 @@ export class SalesService {
   }
 
   /**
-   * Cobranca vencida, estornada ou excluida. Cancela so quem ainda aguardava: nao
-   * ha estoque a devolver (nunca saiu). Venda ja concluida nao e desfeita por
-   * evento do Asaas, e isso fica no log.
+   * Cobranca estornada, excluida ou contestada (vencimento NAO chega aqui: o
+   * webhook deixa a venda aguardando). Cancela so quem ainda aguardava: nao ha
+   * estoque a devolver (nunca saiu). Venda concluida/em conta nao e desfeita por
+   * evento do Asaas; isso vai para o log de erro.
    */
   async markCancelledByAsaasPaymentId(paymentId: string, externalReference?: string): Promise<boolean> {
     const sale = await this.findByPayment(paymentId, externalReference);
@@ -347,10 +358,19 @@ export class SalesService {
       this.logger.warn(`Cobrança ${paymentId} cancelada no Asaas, mas nenhuma venda foi encontrada.`);
       return false;
     }
-    if (sale.status !== 'aguardando_pagamento') {
+    if (sale.status === 'cancelada') {
       this.logger.warn(
-        `Evento de cancelamento do Asaas ignorado: a venda ${sale.id} está ${sale.status}. ` +
-          'Desfazer uma venda já fechada é decisão sua; conferir no Asaas.'
+        `Evento de cancelamento do Asaas ignorado: a venda ${sale.id} já está cancelada, nada a fazer.`
+      );
+      return false;
+    }
+    if (sale.status !== 'aguardando_pagamento') {
+      // concluida / conta_aberta: a venda conta como faturamento e o Asaas diz que o
+      // dinheiro foi devolvido, excluido ou contestado. Nao desfazemos sozinhos.
+      this.logger.error(
+        `ESTORNO EM VENDA ${sale.status}: o Asaas informou cancelamento/estorno da cobrança ${paymentId}, ` +
+          `mas a venda ${sale.id} está ${sale.status} e conta como faturamento. ` +
+          'O dinheiro pode ter saído: conferir no Asaas e cancelar a venda pelo Histórico se for o caso.'
       );
       return false;
     }

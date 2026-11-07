@@ -70,7 +70,15 @@ export class WebhooksController {
       if (isSale) {
         if (PAID_EVENTS.has(body.event)) {
           await this.salesService.markPaidByAsaasPaymentId(paymentId, reference);
-        } else {
+        } else if (body.event === EXPIRED_EVENT) {
+          // Fatura de cartao vencida costuma continuar pagavel, e venda pendente nao
+          // segura estoque: cancelar aqui faria um pagamento tardio cair em venda
+          // cancelada. Fica aguardando; quem decide cancelar e a dona, pelo Historico.
+          this.logger.warn(
+            `Cobrança ${paymentId} vencida (referência: ${reference ?? 'nenhuma'}): venda com link vencido; ` +
+              'continua aguardando pagamento; cancele pelo Histórico se não for mais pagar.'
+          );
+        } else if (CANCELLED_EVENTS.has(body.event)) {
           await this.salesService.markCancelledByAsaasPaymentId(paymentId, reference);
         }
       } else if (PAID_EVENTS.has(body.event)) {
@@ -79,7 +87,7 @@ export class WebhooksController {
         await this.ordersService.markPaidByAsaasPaymentId(paymentId, reference);
       } else if (body.event === EXPIRED_EVENT) {
         await this.ordersService.markCancelledByAsaasPaymentId(paymentId, { expired: true });
-      } else {
+      } else if (CANCELLED_EVENTS.has(body.event)) {
         await this.ordersService.markCancelledByAsaasPaymentId(paymentId);
       }
     }
