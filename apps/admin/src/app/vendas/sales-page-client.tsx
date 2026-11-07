@@ -152,7 +152,8 @@ export function SalesPageClient() {
       return;
     }
     const selecionada = customers.find((c) => c.id === customerId);
-    const nome = customerName.trim() || selecionada?.name || '';
+    // Cliente cadastrada vence: o campo de texto fica oculto quando ha customerId.
+    const nome = selecionada ? selecionada.name : customerName.trim();
     if (link && !nome) {
       setError('Informe o nome da cliente para gerar o link.');
       return;
