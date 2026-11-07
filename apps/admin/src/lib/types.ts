@@ -60,7 +60,7 @@ export interface Favorite {
 }
 
 export type PaymentMethod = 'pix' | 'cartao' | 'boleto' | 'dinheiro';
-export type SaleStatus = 'concluida' | 'conta_aberta';
+export type SaleStatus = 'concluida' | 'conta_aberta' | 'aguardando_pagamento' | 'cancelada';
 
 export interface SaleItem {
   id: string;
@@ -75,6 +75,11 @@ export interface Sale {
   id: string;
   customerId: string | null;
   customer: Customer | null;
+  /** Nome digitado na venda rápida, sem cadastro de cliente. */
+  customerName: string | null;
+  customerDocument: string | null;
+  /** Link de cartão do Asaas, quando a venda foi gerada com link. */
+  asaasInvoiceUrl: string | null;
   paymentMethod: PaymentMethod;
   status: SaleStatus;
   installments: number;

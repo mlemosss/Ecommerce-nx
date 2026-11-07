@@ -10,6 +10,8 @@ import type { Sale } from '../../../lib/types';
 const STATUS_LABEL: Record<Sale['status'], string> = {
   concluida: 'Concluída',
   conta_aberta: 'Em aberto',
+  aguardando_pagamento: 'Aguardando pagamento',
+  cancelada: 'Cancelada',
 };
 
 export function SalesHistoryClient() {
