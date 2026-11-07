@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { SalesService } from './sales.service';
 
 const VARIANTE = {
@@ -252,5 +252,39 @@ describe('SalesService.create — link de cartao', () => {
 
     await expect(t.service.create(LINK)).rejects.toThrow(/não devolveu o link/);
     expect(t.prisma.sale.updateMany).toHaveBeenCalled();
+  });
+  describe('cobranca criada no Asaas mas a gravacao do link falha', () => {
+    let logError: jest.SpyInstance;
+    beforeEach(() => {
+      logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    });
+    afterEach(() => logError.mockRestore());
+
+    const CANCELAMENTO = {
+      where: { id: 'sale-1', status: 'aguardando_pagamento' },
+      data: { status: 'cancelada' },
+    };
+
+    it('cancela a venda e registra no log o id da cobranca que ficou viva no Asaas', async () => {
+      const t = montar();
+      t.prisma.sale.update.mockRejectedValueOnce(new Error('banco fora'));
+
+      await expect(t.service.create(LINK)).rejects.toThrow(/Não foi possível gerar o link.*banco fora/);
+
+      expect(t.prisma.sale.updateMany).toHaveBeenCalledWith(CANCELAMENTO);
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('pay_1'));
+    });
+
+    it('se ate o cancelamento falhar, o log com a cobranca sai e o erro continua o mesmo', async () => {
+      const t = montar();
+      t.prisma.sale.update.mockRejectedValueOnce(new Error('banco fora'));
+      t.prisma.sale.updateMany.mockRejectedValueOnce(new Error('banco continua fora'));
+
+      const erro = await t.service.create(LINK).catch((e: unknown) => e);
+
+      expect(erro).toBeInstanceOf(BadRequestException);
+      expect((erro as Error).message).toMatch(/Não foi possível gerar o link.*banco fora/);
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('pay_1'));
+    });
   });
 });

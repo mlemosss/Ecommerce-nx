@@ -155,13 +155,21 @@ export class SalesService {
       });
     } catch (err) {
       const motivo = err instanceof Error ? err.message : String(err);
-      await this.prisma.sale.updateMany({
-        where: { id: sale.id, status: 'aguardando_pagamento' },
-        data: { status: 'cancelada' },
-      });
+      // O log vem ANTES do cancelamento: se o banco estiver fora, o cancelamento tambem
+      // falha, e e justamente a mencao a cobranca viva no Asaas que nao pode se perder.
       this.logger.error(
         `Venda ${sale.id}: falha ao gerar o link de pagamento${paymentId ? ` (cobrança ${paymentId} já existe no Asaas, conferir)` : ''}. Erro: ${motivo}`
       );
+      try {
+        await this.prisma.sale.updateMany({
+          where: { id: sale.id, status: 'aguardando_pagamento' },
+          data: { status: 'cancelada' },
+        });
+      } catch (cancelErr) {
+        this.logger.error(
+          `Venda ${sale.id}: não foi possível cancelar a venda após a falha do link, cancelar à mão. Erro: ${cancelErr instanceof Error ? cancelErr.message : String(cancelErr)}`
+        );
+      }
       throw new BadRequestException(`Não foi possível gerar o link de pagamento: ${motivo}`);
     }
   }
