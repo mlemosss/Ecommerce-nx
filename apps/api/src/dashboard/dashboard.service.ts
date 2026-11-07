@@ -49,8 +49,15 @@ export class DashboardService {
         include: { items: { include: { productVariant: { include: { product: true } } } } },
       }),
       this.prisma.expense.findMany({ where: { date: { gte: monthStart } } }),
-      this.prisma.sale.findMany({ where: { status: 'conta_aberta' } }),
-      this.prisma.sale.findMany({ where: { installments: { gt: 1 } } }),
+      // Fiado e venda com link de cartao pendente sao o mesmo dinheiro prometido
+      // que ainda nao entrou.
+      this.prisma.sale.findMany({
+        where: { status: { in: ['conta_aberta', 'aguardando_pagamento'] } },
+      }),
+      // Venda cancelada nao e parcela a receber.
+      this.prisma.sale.findMany({
+        where: { installments: { gt: 1 }, status: { notIn: ['cancelada'] } },
+      }),
       this.prisma.customPayment.findMany(),
       this.prisma.customPayment.findMany({ where: { date: { gte: monthStart } } }),
 
