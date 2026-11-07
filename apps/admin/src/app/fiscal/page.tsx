@@ -21,6 +21,10 @@ export default function FiscalPage() {
     api.get<Sale[]>('/sales').then(setSales);
   }, []);
 
+  // Nota simulada so para o que virou venda de fato: link ainda nao pago e venda
+  // cancelada nao geram nota.
+  const notas = sales?.filter((s) => s.status === 'concluida' || s.status === 'conta_aberta') ?? null;
+
   return (
     <div>
       <TopBar title="Área Fiscal" />
@@ -50,13 +54,13 @@ export default function FiscalPage() {
           Notas simuladas
         </h2>
 
-        {sales === null && <p className="mt-4 text-center text-sm text-black/50">Carregando...</p>}
+        {notas === null && <p className="mt-4 text-center text-sm text-black/50">Carregando...</p>}
 
         <div className="mt-3 space-y-2">
-          {sales?.map((sale, index) => (
+          {notas?.map((sale, index) => (
             <div key={sale.id} className="card !p-3">
               <div className="flex items-center justify-between">
-                <p className="text-sm font-semibold">NFC-e simulada #{sales.length - index}</p>
+                <p className="text-sm font-semibold">NFC-e simulada #{notas.length - index}</p>
                 <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
                   Autorizada (simulado)
                 </span>
@@ -71,7 +75,7 @@ export default function FiscalPage() {
               </div>
             </div>
           ))}
-          {sales && sales.length === 0 && (
+          {notas && notas.length === 0 && (
             <p className="mt-8 text-center text-sm text-black/50">Nenhuma venda registrada ainda.</p>
           )}
         </div>

@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react';
 import { TopBar } from '../../components/top-bar';
 import { api } from '../../lib/api';
 import { formatDate, formatPrice } from '../../lib/format';
-import type { Order, OrderStatus } from '../../lib/types';
+import { VendaRapidaCard } from '../../components/venda-rapida-card';
+import { mesclar, statusDeVenda } from '../../lib/vendas-rapidas';
+import type { Order, OrderStatus, Sale } from '../../lib/types';
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   aguardando_pagamento: 'Aguardando pagamento',
@@ -36,6 +38,9 @@ const FILTERS: { value: OrderStatus | 'todos'; label: string }[] = [
 
 export function OrdersPageClient() {
   const [orders, setOrders] = useState<Order[] | null>(null);
+  // Vendas rapidas (balcao) intercaladas na lista: so leitura.
+  const [sales, setSales] = useState<Sale[] | null>(null);
+  const [erroVendas, setErroVendas] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'todos'>('todos');
@@ -160,6 +165,27 @@ export function OrdersPageClient() {
           setError('');
         })
         .catch((e) => setError(e?.message ?? 'Não foi possível carregar os pedidos.'));
+
+      const vendas = statusDeVenda(statusFilter);
+      if (vendas.buscar) {
+        const vp = new URLSearchParams();
+        if (vendas.status) vp.set('status', vendas.status);
+        if (q) vp.set('q', q);
+        const vq = vp.toString();
+        api
+          .get<Sale[]>(`/sales${vq ? `?${vq}` : ''}`)
+          .then((data) => {
+            setSales(data);
+            setErroVendas('');
+          })
+          .catch(() => {
+            setSales([]);
+            setErroVendas('Não foi possível carregar as vendas rápidas. Os pedidos do site estão certos.');
+          });
+      } else {
+        setSales([]);
+        setErroVendas('');
+      }
     }, 250);
 
     return () => clearTimeout(handle);
@@ -182,6 +208,9 @@ export function OrdersPageClient() {
   function reload() {
     setReloadKey((key) => key + 1);
   }
+
+  // Enquanto as vendas nao chegam, a lista mostra so os pedidos.
+  const lista = orders === null ? null : mesclar(orders, sales ?? []);
 
   /**
    * Os dados de envio num bloco só, prontos para colar.
@@ -527,9 +556,12 @@ export function OrdersPageClient() {
         {error && (
           <p className="mt-3 rounded-2xl bg-red-50 px-4 py-2 text-sm text-red-600">{error}</p>
         )}
+        {erroVendas && (
+          <p className="mt-3 rounded-2xl bg-red-50 px-4 py-2 text-sm text-red-600">{erroVendas}</p>
+        )}
 
         {orders === null && <p className="mt-8 text-center text-sm text-black/50">Carregando...</p>}
-        {orders && orders.length === 0 && (
+        {lista && lista.length === 0 && (
           <p className="mt-8 text-center text-sm text-black/50">
             {search.trim() || statusFilter !== 'todos'
               ? 'Nenhum pedido encontrado com esse filtro.'
@@ -538,7 +570,18 @@ export function OrdersPageClient() {
         )}
 
         <div className="mt-3 space-y-2">
-          {orders?.map((order) => {
+          {lista?.map((item) => {
+            if (item.tipo === 'venda') {
+              return (
+                <VendaRapidaCard
+                  key={`venda-${item.sale.id}`}
+                  sale={item.sale}
+                  expanded={expandedId === item.sale.id}
+                  onToggle={() => setExpandedId(expandedId === item.sale.id ? null : item.sale.id)}
+                />
+              );
+            }
+            const order = item.order;
             const expanded = expandedId === order.id;
             const trackingValue = tracking[order.id] ?? order.trackingCode ?? '';
             return (

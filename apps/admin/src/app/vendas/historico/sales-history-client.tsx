@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { TopBar } from '../../../components/top-bar';
-import { api } from '../../../lib/api';
+import { api, ApiError } from '../../../lib/api';
 import { formatDate, formatPrice } from '../../../lib/format';
 import type { Sale } from '../../../lib/types';
 
@@ -19,10 +19,35 @@ export function SalesHistoryClient() {
   const onlyThisMonth = searchParams.get('periodo') === 'mes';
 
   const [sales, setSales] = useState<Sale[] | null>(null);
+  const [cancelando, setCancelando] = useState<string | null>(null);
+  const [erro, setErro] = useState('');
 
-  useEffect(() => {
+  function carregar() {
     api.get<Sale[]>('/sales').then(setSales);
-  }, []);
+  }
+
+  useEffect(carregar, []);
+
+  async function cancelar(sale: Sale) {
+    // Cobranca do Asaas nao se desfaz daqui (nao ha DELETE no AsaasService): avisar
+    // o que a lojista precisa fazer se a cliente ainda pagar o link.
+    const aviso =
+      sale.status === 'aguardando_pagamento'
+        ? 'Cancelar esta venda? O link de pagamento continua existindo no Asaas: se a cliente pagar depois, o dinheiro entra sem venda e você precisa devolver pelo painel do Asaas.'
+        : 'Cancelar esta venda? As peças voltam para o estoque.';
+    if (!window.confirm(aviso)) return;
+
+    setCancelando(sale.id);
+    setErro('');
+    try {
+      await api.patch(`/sales/${sale.id}/status`, { status: 'cancelada' });
+      carregar();
+    } catch (e) {
+      setErro(e instanceof ApiError ? e.message : 'Não foi possível cancelar a venda.');
+    } finally {
+      setCancelando(null);
+    }
+  }
 
   const filtered = useMemo(() => {
     if (!sales) return [];
@@ -34,7 +59,10 @@ export function SalesHistoryClient() {
     });
   }, [sales, onlyThisMonth]);
 
-  const total = filtered.reduce((sum, s) => sum + s.total, 0);
+  // So o que e dinheiro: venda cancelada ou ainda aguardando o link nao entra no total.
+  const total = filtered
+    .filter((s) => s.status === 'concluida' || s.status === 'conta_aberta')
+    .reduce((sum, s) => sum + s.total, 0);
 
   return (
     <div>
@@ -44,6 +72,8 @@ export function SalesHistoryClient() {
           <span className="text-sm text-black/60">Total no período</span>
           <span className="text-lg font-bold">{formatPrice(total)}</span>
         </div>
+
+        {erro && <p className="mt-3 rounded-2xl bg-red-50 px-4 py-2 text-sm text-red-600">{erro}</p>}
 
         {sales === null && <p className="mt-8 text-center text-sm text-black/50">Carregando...</p>}
 
@@ -58,7 +88,9 @@ export function SalesHistoryClient() {
                   className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
                     sale.status === 'concluida'
                       ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-amber-100 text-amber-700'
+                      : sale.status === 'cancelada'
+                        ? 'bg-black/10 text-black/50'
+                        : 'bg-amber-100 text-amber-700'
                   }`}
                 >
                   {STATUS_LABEL[sale.status]}
@@ -74,6 +106,16 @@ export function SalesHistoryClient() {
                 </span>
                 <span className="font-semibold">{formatPrice(sale.total)}</span>
               </div>
+              {sale.status !== 'cancelada' && (
+                <button
+                  type="button"
+                  onClick={() => cancelar(sale)}
+                  disabled={cancelando === sale.id}
+                  className="btn-secondary mt-2 w-full !py-1.5 text-xs"
+                >
+                  {cancelando === sale.id ? 'Cancelando...' : 'Cancelar venda'}
+                </button>
+              )}
             </div>
           ))}
           {sales && filtered.length === 0 && (

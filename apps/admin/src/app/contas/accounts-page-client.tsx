@@ -27,7 +27,7 @@ export function AccountsPageClient() {
     if (!sales) return [];
     return tab === 'abertas'
       ? sales.filter((s) => s.status === 'conta_aberta')
-      : sales.filter((s) => s.installments > 1);
+      : sales.filter((s) => s.installments > 1 && s.status !== 'cancelada');
   }, [sales, tab]);
 
   const total = filtered.reduce((sum, s) => sum + s.total, 0);
