@@ -106,9 +106,23 @@ export default function FinancialDashboardPage() {
             Notas fiscais (simulado)
           </span>
         </Link>
-        <div className="card flex items-center justify-between">
-          <span className="flex items-center gap-2 text-sm font-medium">💰 Lucro Bruto</span>
-          <span className="font-semibold">{summary ? formatPrice(summary.grossProfit) : '—'}</span>
+        {/* O lucro bruto não conta o frete: ele entra e sai para a
+            transportadora. A linha do frete fica logo abaixo para a diferença
+            com o faturamento ter explicação à vista, em vez de parecer erro de
+            conta. */}
+        <div className="card">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-2 text-sm font-medium">💰 Lucro Bruto</span>
+            <span className="font-semibold">
+              {summary ? formatPrice(summary.grossProfit) : '—'}
+            </span>
+          </div>
+          {summary && summary.monthShipping > 0 && (
+            <p className="mt-1 text-xs text-black/45">
+              Sem o frete ({formatPrice(summary.monthShipping)} no mês), que vai para a
+              transportadora.
+            </p>
+          )}
         </div>
         <Link href="/pagamentos-personalizados" className="card flex items-center justify-between">
           <span className="flex items-center gap-2 text-sm font-medium">💳 Pagamentos personalizados</span>

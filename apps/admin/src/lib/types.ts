@@ -112,6 +112,8 @@ export interface DashboardSummary {
   todayOut: number;
   monthRevenue: number;
   monthExpenses: number;
+  /** Quanto do faturamento do mês é frete cobrado da cliente. */
+  monthShipping: number;
   grossProfit: number;
   openAccounts: { count: number; total: number };
   installmentSales: { count: number; total: number };
