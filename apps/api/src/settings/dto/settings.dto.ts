@@ -1,4 +1,4 @@
-import { IsArray, IsBoolean, IsInt, IsNumber, IsOptional, IsString, Max, Min, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsInt, IsNumber, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class ValuePropDto {
@@ -95,19 +95,32 @@ export class UpdateSettingsDto {
   @Type(() => ValuePropDto)
   valueProps?: ValuePropDto[];
 
-  /** Tag do Google Ads, no formato AW-0000000000. */
+  /** Tag do Google Ads, no formato AW-0000000000. Vai em `<script>` inline. */
   @IsOptional()
   @IsString()
+  @Matches(/^AW-\d{6,15}$/, { message: 'googleAdsId: formato AW-0000000000.' })
   googleAdsId?: string;
 
-  /** Codigo de verificacao do Search Console, colado pela lojista. */
+  /**
+   * Codigo de verificacao do Search Console, colado pela lojista.
+   *
+   * Sai como `content` de uma `<meta>`, não dentro de script — o React já
+   * escapa atributo. O formato aqui é para a lojista descobrir o erro de cola
+   * na hora, e não semanas depois pelo Search Console que nunca verificou.
+   */
   @IsOptional()
   @IsString()
+  @Matches(/^[A-Za-z0-9_-]{20,100}$/, {
+    message: 'googleSiteVerification: cole só o valor do content, sem a tag <meta> inteira.',
+  })
   googleSiteVerification?: string;
 
   /** Rótulo da ação de conversão de compra, do painel do Google Ads. */
   @IsOptional()
   @IsString()
+  @Matches(/^[A-Za-z0-9_-]{5,60}$/, {
+    message: 'googleAdsConversionLabel: só o rótulo, sem o AW- nem a barra.',
+  })
   googleAdsConversionLabel?: string;
 
   /** JSON: [{ minItems, percent }]. */
@@ -215,17 +228,43 @@ export class UpdateSettingsDto {
   @IsString()
   cnpj?: string;
 
-  /** Mapa de cliques (Microsoft Clarity). */
+  /**
+   * Mapa de cliques (Microsoft Clarity).
+   *
+   * Os quatro IDs de rastreio abaixo têm formato validado, e não é frescura de
+   * digitação: cada um deles é colado DENTRO de um `<script>` inline, em toda
+   * página da loja (`apps/storefront/src/components/analytics.tsx`). Um valor
+   * com apóstrofo fecha a string e o que vem depois é JavaScript executando no
+   * navegador de cada cliente, no mesmo domínio do checkout — com acesso ao
+   * carrinho, ao token de sessão e ao formulário de pagamento.
+   *
+   * Exige login de admin para chegar aqui, então não é buraco aberto para a
+   * internet. Mas "só o admin consegue" é a mesma garantia que protegia a senha
+   * que vazou no repositório público: formato fechado custa uma linha e não
+   * depende de ninguém continuar certo.
+   *
+   * O ponto de injeção também filtra, porque valor já gravado no banco nunca
+   * passou por aqui.
+   */
   @IsOptional()
   @IsString()
+  @Matches(/^[a-z0-9]{1,20}$/, {
+    message: 'clarityProjectId: só letras minúsculas e números (ex.: abc123def4).',
+  })
   clarityProjectId?: string;
 
+  /** Container do Google Tag Manager, no formato GTM-XXXXXXX. */
   @IsOptional()
   @IsString()
+  @Matches(/^GTM-[A-Z0-9]{4,12}$/, {
+    message: 'gtmId: formato GTM-XXXXXXX (maiúsculas e números).',
+  })
   gtmId?: string;
 
+  /** Pixel da Meta: só dígitos (15 ou 16, na prática). */
   @IsOptional()
   @IsString()
+  @Matches(/^\d{10,20}$/, { message: 'metaPixelId: só os dígitos do pixel, sem espaços.' })
   metaPixelId?: string;
 
   @IsOptional()

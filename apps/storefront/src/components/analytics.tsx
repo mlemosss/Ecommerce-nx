@@ -6,6 +6,42 @@ import { CONSENT_EVENT, getConsent } from '../lib/cookie-consent';
 import { ehALojaDeVerdade } from '../lib/ambiente';
 
 /**
+ * Formato esperado de cada ID de rastreio.
+ *
+ * Estes quatro valores são colados DENTRO do texto de um `<script>`, logo
+ * abaixo. O React escapa o que vai em atributo e em texto de elemento, mas
+ * não o conteúdo de script — ali o valor é código. Um apóstrofo no meio fecha
+ * a string e o resto executa no navegador da cliente, no mesmo domínio do
+ * checkout.
+ *
+ * A API já recusa valor fora de formato (`settings.dto.ts`), e esta é a
+ * segunda tranca: configuração que JÁ ESTÁ no banco nunca passou por aquela
+ * validação, e é exatamente o caso de uma loja que roda desde antes dela.
+ */
+const FORMATO_DO_ID: Record<string, RegExp> = {
+  gtm: /^GTM-[A-Z0-9]{4,12}$/,
+  metaPixel: /^\d{10,20}$/,
+  googleAds: /^AW-\d{6,15}$/,
+  clarity: /^[a-z0-9]{1,20}$/,
+};
+
+/**
+ * Devolve o ID quando ele tem o formato do seu provedor, e `null` quando não.
+ *
+ * Descartar é melhor que escapar: um ID de rastreio malformado não rastreia
+ * nada de qualquer jeito, então não há nada a salvar — e escapar deixaria o
+ * valor estranho dentro do script, só sem poder escapar das aspas.
+ */
+function idSeguro(valor: string | null, provedor: keyof typeof FORMATO_DO_ID): string | null {
+  if (!valor) return null;
+  if (FORMATO_DO_ID[provedor].test(valor)) return valor;
+  if (process.env.NODE_ENV !== 'production') {
+    console.warn(`[analytics] ${provedor}: ID fora do formato, não foi carregado.`);
+  }
+  return null;
+}
+
+/**
  * GTM e Meta Pixel só entram na página depois do aceite.
  *
  * Antes eles eram injetados no layout e subiam para todo visitante, antes de
@@ -14,10 +50,10 @@ import { ehALojaDeVerdade } from '../lib/ambiente';
  * impede o carregamento.
  */
 export function Analytics({
-  gtmId,
-  metaPixelId,
-  googleAdsId,
-  clarityProjectId,
+  gtmId: gtmIdBruto,
+  metaPixelId: metaPixelIdBruto,
+  googleAdsId: googleAdsIdBruto,
+  clarityProjectId: clarityProjectIdBruto,
 }: {
   gtmId: string | null;
   metaPixelId: string | null;
@@ -66,6 +102,12 @@ export function Analytics({
   }, [accepted]);
 
   if (!accepted) return null;
+
+  // Daqui para baixo só existe ID em formato conhecido.
+  const gtmId = idSeguro(gtmIdBruto, 'gtm');
+  const metaPixelId = idSeguro(metaPixelIdBruto, 'metaPixel');
+  const googleAdsId = idSeguro(googleAdsIdBruto, 'googleAds');
+  const clarityProjectId = idSeguro(clarityProjectIdBruto, 'clarity');
 
   return (
     <>
