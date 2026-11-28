@@ -185,12 +185,11 @@ export class OrdersService {
     quandoFalta: FaltaDeEstoque = 'recusar'
   ) {
     for (const item of items) {
-      const variant = await tx.productVariant.findFirst({
-        where: { productId: item.productId, color: item.color, size: item.size },
-        select: { id: true, stock: true },
-      });
+      const variant = await this.findVariantForItem(tx, item);
       // Sem variação correspondente (produto apagado, cor/tamanho renomeado) não
-      // há o que movimentar — e isso não é motivo para derrubar a venda.
+      // há o que movimentar — e isso não é motivo para derrubar a venda. Mas
+      // `findVariantForItem` já gritou no log: estoque que para de se mover
+      // calado é pior que estoque errado, porque ninguém vai procurar.
       if (!variant) continue;
 
       if (direction === 'entrada') {
@@ -234,6 +233,63 @@ export class OrdersService {
           `Faltam ${item.quantity - variant.stock} peças para entregar este pedido.`
       );
     }
+  }
+
+  /**
+   * A variação que o item do pedido aponta — pela cor/tamanho gravados no
+   * momento da compra.
+   *
+   * O item do pedido guarda cor e tamanho como TEXTO, copiados do catálogo na
+   * hora da compra. A variação, no banco, tem o texto dela. Enquanto os dois
+   * forem iguais, caractere por caractere, a baixa funciona. Renomear "preto"
+   * para "Preto" no painel rompe o vínculo de todos os pedidos abertos daquela
+   * cor — e o código anterior respondia com um `continue` calado: o pagamento
+   * entrava, o pedido virava "pago", e a peça seguia anunciada como disponível.
+   * Nada no painel dizia o que havia acontecido.
+   *
+   * Então: casa exato primeiro. Se não achar, tenta ignorando maiúsculas e
+   * acentuação de capitalização, que é o caso real — e só aceita se houver UMA
+   * candidata. Duas variações que diferem apenas no caixa são ambíguas, e
+   * chutar qual delas debitar é pior que não debitar.
+   */
+  private async findVariantForItem(
+    tx: Prisma.TransactionClient,
+    item: StockItem
+  ): Promise<{ id: string; stock: number } | null> {
+    const exata = await tx.productVariant.findFirst({
+      where: { productId: item.productId, color: item.color, size: item.size },
+      select: { id: true, stock: true },
+    });
+    if (exata) return exata;
+
+    const candidatas = await tx.productVariant.findMany({
+      where: {
+        productId: item.productId,
+        color: { equals: item.color, mode: 'insensitive' },
+        size: { equals: item.size, mode: 'insensitive' },
+      },
+      select: { id: true, stock: true },
+    });
+
+    if (candidatas.length === 1) {
+      this.logger.warn(
+        `ESTOQUE: ${item.productName} (${item.color}/${item.size}) não casou exato com ` +
+          'nenhuma variação; casou ignorando maiúsculas. A cor ou o tamanho foi renomeado ' +
+          'depois deste pedido — confira o catálogo.'
+      );
+      return candidatas[0];
+    }
+
+    this.logger.error(
+      `ESTOQUE NÃO MOVIMENTADO: ${item.productName} (${item.color}/${item.size}) do produto ` +
+        `${item.productId} não tem variação correspondente` +
+        (candidatas.length > 1
+          ? ` (${candidatas.length} variações diferem só no caixa das letras — ambíguo, ` +
+            'nenhuma foi debitada).'
+          : ' (produto apagado, ou cor/tamanho renomeado).') +
+        ' O saldo desta peça no painel está errado e precisa de ajuste manual.'
+    );
+    return null;
   }
 
   private tracksStock(order: { createdAt: Date }): boolean {
@@ -935,27 +991,52 @@ export class OrdersService {
 
     // Só depois do dinheiro devolvido: a peça volta ao estoque e o uso do
     // cupom é liberado, pelos mesmos helpers do webhook.
-    const cancelado = await this.prisma.$transaction(async (tx) => {
+    //
+    // O `updateMany` condicional vem ANTES do estoque, pelo mesmo motivo que em
+    // `updateStatus`: `order` foi lido fora da transação e entre a leitura e a
+    // gravação cabe outro caminho fechando o pedido — a segunda aba da lojista,
+    // ou o `PAYMENT_REFUNDED` do Asaas chegando pelo webhook. Os dois leem
+    // "pago", os dois concluem que precisam devolver a peça, e o estoque é
+    // creditado DUAS vezes: a loja passa a anunciar uma peça que não tem.
+    // Quem perde a corrida não credita nada e não manda e-mail.
+    const { cancelado, venceu } = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.order.updateMany({
+        where: { id, status: order.status },
+        data: { status: 'cancelado' },
+      });
+
+      if (count === 0) {
+        this.logger.warn(
+          `Pedido ${order.orderNumber}: o status mudou entre a leitura e o estorno. ` +
+            'Estoque e cupom não foram mexidos de novo.'
+        );
+        return {
+          cancelado: await tx.order.findUniqueOrThrow({ where: { id }, include: { items: true } }),
+          venceu: false,
+        };
+      }
+
       await this.syncStock(tx, order, 'cancelado');
       await this.syncCouponUsage(tx, order, 'cancelado');
-      return tx.order.update({
-        where: { id },
-        data: { status: 'cancelado' },
-        include: { items: true },
-      });
+      return {
+        cancelado: await tx.order.findUniqueOrThrow({ where: { id }, include: { items: true } }),
+        venceu: true,
+      };
     });
 
     // O e-mail sai depois do estorno confirmado e do pedido fechado. Falhar
     // aqui nao pode desfazer um dinheiro que ja voltou.
-    try {
-      await this.emailService.sendOrderRefunded(cancelado);
-    } catch (erro) {
-      this.logger.error(
-        `Estorno do pedido ${order.orderNumber} feito, mas o aviso por e-mail falhou: ${erro}`
-      );
+    if (venceu) {
+      try {
+        await this.emailService.sendOrderRefunded(cancelado);
+      } catch (erro) {
+        this.logger.error(
+          `Estorno do pedido ${order.orderNumber} feito, mas o aviso por e-mail falhou: ${erro}`
+        );
+      }
+      this.logger.log(`Pedido ${order.orderNumber} estornado no Asaas e cancelado.`);
     }
 
-    this.logger.log(`Pedido ${order.orderNumber} estornado no Asaas e cancelado.`);
     return cancelado;
   }
 
@@ -1275,9 +1356,36 @@ export class OrdersService {
 
     if (DEBITED_STATUSES.has(order.status)) return order;
 
+    /**
+     * Pagamento que chega para pedido CANCELADO não promove nada.
+     *
+     * O guard antigo era "qualquer status que ainda não debitou", e `cancelado`
+     * passava por ele: uma parcela que caiu depois do cancelamento, ou um
+     * boleto pago após o vencimento, ressuscitava o pedido para "pago" — já
+     * estornado, ou com a peça já revendida para outra cliente. O pedido voltava
+     * à fila de envio como se nada tivesse acontecido.
+     *
+     * Mas calar também não serve: o dinheiro ENTROU na conta do Asaas. Alguém
+     * precisa devolver ou combinar com a cliente, e isso é decisão humana — o
+     * código não tem como saber se a peça ainda existe. Por isso grita no log em
+     * vez de tratar como evento repetido.
+     */
+    if (order.status === 'cancelado') {
+      this.logger.error(
+        `DINHEIRO EM PEDIDO CANCELADO: o pagamento ${asaasPaymentId} foi confirmado no Asaas ` +
+          `para o pedido ${order.orderNumber}, que está CANCELADO. O pedido NÃO foi reaberto e ` +
+          'o estoque não foi mexido. Confira no painel do Asaas se o valor precisa ser estornado ' +
+          'ou se a venda vai ser refeita.'
+      );
+      return order;
+    }
+
     const updated = await this.prisma.$transaction(async (tx) => {
+      // Lista branca, não lista negra: só `aguardando_pagamento` vira `pago`.
+      // Com `notIn`, todo status novo que alguém inventasse no futuro entrava
+      // aqui de graça — era assim que `cancelado` passava.
       const { count } = await tx.order.updateMany({
-        where: { id: order.id, status: { notIn: [...DEBITED_STATUSES] } },
+        where: { id: order.id, status: 'aguardando_pagamento' },
         data: { status: 'pago' },
       });
       // Outro evento do mesmo pagamento chegou primeiro e já fez tudo.
@@ -1394,14 +1502,38 @@ export class OrdersService {
   }
 
   async remove(id: string) {
-    const order = await this.findOne(id);
+    // `findOne` só para dar 404 com a mensagem de sempre quando o id não
+    // existe. O que vale para mexer no estoque é a releitura DENTRO da
+    // transação, abaixo.
+    await this.findOne(id);
 
     await this.prisma.$transaction(async (tx) => {
+      /**
+       * O status tem que ser lido aqui dentro, e não antes.
+       *
+       * Quem decide se a peça volta ao estoque é `holdsStock`, que olha o
+       * status do pedido. Lendo fora da transação, o status podia estar velho:
+       * a lojista abre um pedido "aguardando pagamento" e clica em apagar no
+       * instante em que o `PAYMENT_RECEIVED` chega. O webhook vence, debita a
+       * peça e marca "pago"; esta transação, com "aguardando pagamento" na mão,
+       * conclui que o pedido não segurava nada — e apaga o pedido sem devolver
+       * a peça. O estoque fica com uma unidade a menos para sempre, sem pedido
+       * nenhum que explique onde ela foi.
+       *
+       * A releitura resolve as duas pontas: pega o status atual e, se outro
+       * caminho já apagou o pedido, não há o que fazer.
+       */
+      const atual = await tx.order.findUnique({ where: { id }, include: { items: true } });
+      if (!atual) {
+        this.logger.warn(`Pedido ${id} já havia sido apagado por outro caminho.`);
+        return;
+      }
+
       // Apagar um pedido equivale a cancelá-lo: se ele segurava peça, devolve.
       // O uso do cupom volta junto — devolvia a peça e não o cupom, então um
       // cupom de 50 usos morria antes da hora sem ninguém entender por quê.
-      await this.syncStock(tx, order, 'cancelado');
-      await this.syncCouponUsage(tx, order, 'cancelado');
+      await this.syncStock(tx, atual, 'cancelado');
+      await this.syncCouponUsage(tx, atual, 'cancelado');
       await tx.orderItem.deleteMany({ where: { orderId: id } });
       await tx.order.delete({ where: { id } });
     });

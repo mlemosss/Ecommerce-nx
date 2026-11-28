@@ -100,13 +100,36 @@ describe('markPaidByAsaasPaymentId — evento de pagamento repetido', () => {
     expect(t.variantUpdateMany).toHaveBeenCalledTimes(1);
   });
 
-  it('não reescreve por cima de nenhum status que já segura estoque', async () => {
+  it('promove por lista branca: só sai de aguardando_pagamento', async () => {
     const t = montar('aguardando_pagamento');
 
     await t.service.markPaidByAsaasPaymentId('pay_123');
 
+    // Era `notIn: ['pago','enviado']` — uma lista negra, que deixava `cancelado`
+    // passar e ressuscitar o pedido. A condição precisa dizer de onde se PODE
+    // sair, não de onde não se pode.
     const where = t.updateMany.mock.calls[0][0].where;
-    expect(where.status.notIn).toEqual(expect.arrayContaining(['pago', 'enviado']));
+    expect(where.status).toBe('aguardando_pagamento');
+  });
+
+  it('não ressuscita pedido cancelado, e grita no log', async () => {
+    const t = montar('cancelado');
+    const grito = jest.spyOn(t.service['logger'], 'error').mockImplementation(() => undefined);
+
+    const resultado = await t.service.markPaidByAsaasPaymentId('pay_123');
+
+    // O pedido fica como estava: já pode ter sido estornado, ou a peça já pode
+    // ter sido revendida para outra cliente.
+    expect(resultado?.status).toBe('cancelado');
+    expect(t.prisma.$transaction).not.toHaveBeenCalled();
+    expect(t.variantUpdateMany).not.toHaveBeenCalled();
+    expect(t.emailService.sendPaymentApproved).not.toHaveBeenCalled();
+    expect(t.metaCapi.sendPurchase).not.toHaveBeenCalled();
+
+    // Mas o dinheiro entrou de verdade, e só uma pessoa pode decidir o que
+    // fazer com ele. Sair calado é o que não pode.
+    expect(grito).toHaveBeenCalledWith(expect.stringContaining('DINHEIRO EM PEDIDO CANCELADO'));
+    grito.mockRestore();
   });
 
   describe('falha nos acessorios depois do commit', () => {
