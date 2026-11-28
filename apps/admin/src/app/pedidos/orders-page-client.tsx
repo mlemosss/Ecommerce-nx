@@ -6,6 +6,7 @@ import { api } from '../../lib/api';
 import { formatDate, formatPrice } from '../../lib/format';
 import { VendaRapidaCard } from '../../components/venda-rapida-card';
 import { mesclar, statusDeVenda } from '../../lib/vendas-rapidas';
+import { linkDeWhatsApp } from '../../lib/whatsapp';
 import type { Order, OrderStatus, Sale } from '../../lib/types';
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
@@ -93,16 +94,13 @@ export function OrdersPageClient() {
   }
 
   /** Abre o WhatsApp já com a mensagem escrita, para a lojista só apertar enviar. */
-  function linkWhatsApp(order: Order): string {
-    const telefone = (order.customerPhone ?? '').replace(/\D/g, '');
+  function linkWhatsApp(order: Order): string | null {
     const primeiroNome = order.customerName.trim().split(/\s+/)[0] ?? '';
     const texto =
       `Oi, ${primeiroNome}! Aqui é da NO EXCUSE. ` +
       `Você recebeu o pedido #${order.orderNumber}? Se puder contar o que achou, ajuda muito ` +
       `quem está em dúvida no tamanho: ${linkAvaliacao(order)}`;
-    const numero =
-      telefone.length >= 10 ? (telefone.startsWith('55') ? telefone : `55${telefone}`) : '';
-    return `https://wa.me/${numero}?text=${encodeURIComponent(texto)}`;
+    return linkDeWhatsApp(order.customerPhone, texto);
   }
 
   /**
@@ -117,8 +115,7 @@ export function OrdersPageClient() {
    * O botão resolve o mesmo problema: a mensagem já escrita, o número já certo,
    * e a lojista só aperta enviar. O que sai é gente falando com gente.
    */
-  function linkRetirada(order: Order): string {
-    const telefone = (order.customerPhone ?? '').replace(/\D/g, '');
+  function linkRetirada(order: Order): string | null {
     const primeiroNome = order.customerName.trim().split(/\s+/)[0] ?? '';
     const pecas = order.items.map((i) => `${i.quantity}x ${i.productName}`).join(', ');
 
@@ -128,9 +125,7 @@ export function OrdersPageClient() {
       `Higienópolis, São Paulo.\n\n` +
       `Qual dia e horário fica melhor para você? A gente combina o ponto exato por aqui.`;
 
-    const numero =
-      telefone.length >= 10 ? (telefone.startsWith('55') ? telefone : `55${telefone}`) : '';
-    return `https://wa.me/${numero}?text=${encodeURIComponent(texto)}`;
+    return linkDeWhatsApp(order.customerPhone, texto);
   }
 
   /** Só para o pedido raro que ficou sem token. Depois disso os botões são links. */
@@ -631,14 +626,16 @@ export function OrdersPageClient() {
                             >
                               {copiado === order.id ? 'Link copiado!' : 'Copiar link de avaliação'}
                             </button>
-                            <a
-                              href={linkWhatsApp(order)}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-xs font-semibold text-accent underline underline-offset-2"
-                            >
-                              Abrir no WhatsApp
-                            </a>
+                            {linkWhatsApp(order) && (
+                              <a
+                                href={linkWhatsApp(order) as string}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-xs font-semibold text-accent underline underline-offset-2"
+                              >
+                                Abrir no WhatsApp
+                              </a>
+                            )}
                           </>
                         ) : (
                           <button
@@ -670,9 +667,9 @@ export function OrdersPageClient() {
                           {/* O pedido de retirada fica parado esperando alguém
                               lembrar de escrever — e quem espera é a cliente,
                               que pagou e não sabe onde nem quando buscar. */}
-                          {order.customerPhone && (
+                          {linkRetirada(order) && (
                             <a
-                              href={linkRetirada(order)}
+                              href={linkRetirada(order) as string}
                               target="_blank"
                               rel="noreferrer"
                               className="mt-2 inline-block rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white"

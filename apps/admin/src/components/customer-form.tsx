@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { api, ApiError } from '../lib/api';
 import type { Customer, PersonType } from '../lib/types';
+import { numeroWhatsApp } from '../lib/whatsapp';
 
 interface CustomerFormProps {
   customer?: Customer;
@@ -196,9 +197,12 @@ export function CustomerForm({ customer }: CustomerFormProps) {
             🛍️ Realizar uma venda
           </a>
 
-          {customer.phone && (
+          {/* O 55 era colado na frente sem olhar: cliente cadastrada com o
+              telefone já internacional ("+55 11 ...") virava 5555119...., e o
+              link abria em número inválido. */}
+          {numeroWhatsApp(customer.phone) && (
             <a
-              href={`https://wa.me/55${customer.phone.replace(/\D/g, '')}`}
+              href={`https://wa.me/${numeroWhatsApp(customer.phone)}`}
               target="_blank"
               rel="noreferrer"
               className="btn-secondary block w-full"

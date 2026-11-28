@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import { linkDeWhatsApp } from '../lib/whatsapp';
 
 interface PedidoPendente {
   id: string;
@@ -64,10 +65,8 @@ export function PedirAvaliacao() {
     );
   }
 
-  function whatsapp(p: PedidoPendente): string {
-    const tel = (p.customerPhone ?? '').replace(/\D/g, '');
-    const numero = tel.length >= 10 ? (tel.startsWith('55') ? tel : `55${tel}`) : '';
-    return `https://wa.me/${numero}?text=${encodeURIComponent(mensagem(p))}`;
+  function whatsapp(p: PedidoPendente): string | null {
+    return linkDeWhatsApp(p.customerPhone, mensagem(p));
   }
 
   function copiar(p: PedidoPendente) {
@@ -147,14 +146,18 @@ export function PedirAvaliacao() {
 
             {temToken ? (
               <div className="mt-3 flex flex-wrap items-center gap-3">
-                <a
-                  href={whatsapp(p)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white"
-                >
-                  Pedir no WhatsApp
-                </a>
+                {/* Sem número que dê link, só o "Copiar link" sobra — melhor
+                    que um botão verde que abre o WhatsApp num erro. */}
+                {whatsapp(p) && (
+                  <a
+                    href={whatsapp(p) as string}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Pedir no WhatsApp
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => copiar(p)}

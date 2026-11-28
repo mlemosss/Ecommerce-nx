@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { TopBar } from '../../components/top-bar';
 import { api } from '../../lib/api';
 import { formatPrice } from '../../lib/format';
+import { linkDeWhatsApp } from '../../lib/whatsapp';
 
 interface ItemDoCarrinho {
   productName: string;
@@ -74,10 +75,8 @@ export default function CarrinhosPage() {
     );
   }
 
-  function whatsapp(c: CarrinhoParado): string {
-    const tel = (c.phone ?? '').replace(/\D/g, '');
-    const numero = tel.length >= 10 ? (tel.startsWith('55') ? tel : `55${tel}`) : '';
-    return `https://wa.me/${numero}?text=${encodeURIComponent(mensagem(c))}`;
+  function whatsapp(c: CarrinhoParado): string | null {
+    return linkDeWhatsApp(c.phone, mensagem(c));
   }
 
   async function dispensar(c: CarrinhoParado) {
@@ -142,9 +141,13 @@ export default function CarrinhosPage() {
                   </p>
 
                   <div className="mt-3 flex flex-wrap items-center gap-3">
-                    {c.phone ? (
+                    {/* Telefone que não vira link de WhatsApp cai no e-mail:
+                        antes o botão aparecia e abria o app com "número
+                        inválido", o que parece defeito do WhatsApp e não do
+                        cadastro. */}
+                    {whatsapp(c) ? (
                       <a
-                        href={whatsapp(c)}
+                        href={whatsapp(c) as string}
                         target="_blank"
                         rel="noreferrer"
                         className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white"

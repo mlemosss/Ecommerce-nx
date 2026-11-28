@@ -1,4 +1,5 @@
 import type { Order, OrderStatus, PaymentMethod, Sale, SaleStatus } from './types';
+import { linkDeWhatsApp } from './whatsapp';
 
 /**
  * Como cada status de venda rapida aparece em /admin/pedidos. Fiado conta como
@@ -69,11 +70,10 @@ export function linkWhatsApp(
   nome: string,
   url: string
 ): string | null {
-  const digitos = (telefone ?? '').replace(/\D/g, '');
-  if (digitos.length < 10) return null;
-  const numero = digitos.startsWith('55') ? digitos : `55${digitos}`;
   const primeiro = nome.trim().split(/\s+/)[0];
   const saudacao = primeiro ? `Oi, ${primeiro}!` : 'Oi!';
   const texto = `${saudacao} Segue o link para pagar sua compra no cartão: ${url}`;
-  return `https://wa.me/${numero}?text=${encodeURIComponent(texto)}`;
+  // O número vem de `numeroWhatsApp`, que é o único lugar que sabe a regra do
+  // código do país — havia cinco cópias dela no painel, todas erradas no DDD 55.
+  return linkDeWhatsApp(telefone, texto);
 }
