@@ -25,7 +25,11 @@ export class MetaController {
   async feed() {
     // BOM para o Excel abrir os acentos corretamente quando o lojista baixa o
     // arquivo para conferir. O Meta ignora o BOM.
-    return `﻿${await this.metaService.feedCsv()}`;
+    //
+    // Escrito como escape, e nao como o caractere colado no literal: invisivel
+    // no editor, ele aparecia so como erro de lint (no-irregular-whitespace) e
+    // qualquer um que "limpasse o espaco estranho" quebrava os acentos do CSV.
+    return `\uFEFF${await this.metaService.feedCsv()}`;
   }
 
   @Get('status')
