@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Req, UseGuards } fro
 import { Public } from '../auth/public.decorator';
 import { CustomerAccessible } from '../auth/customer-accessible.decorator';
 import { LoginThrottleGuard } from '../auth/guards/login-throttle.guard';
+import { LimitePorIp } from '../common/limite-por-ip.guard';
 import { CustomerAuthService } from './customer-auth.service';
 import {
   RegisterCustomerDto,
@@ -20,6 +21,13 @@ export class CustomerAuthController {
   constructor(private readonly customerAuthService: CustomerAuthService) {}
 
   @Public()
+  @UseGuards(
+    LimitePorIp({
+      max: 5,
+      janelaMs: 15 * 60 * 1000,
+      mensagem: 'Muitas contas criadas deste dispositivo. Tente novamente em {minutos} minuto(s).',
+    })
+  )
   @Post('register')
   register(@Body() dto: RegisterCustomerDto) {
     return this.customerAuthService.register(dto);
@@ -32,8 +40,22 @@ export class CustomerAuthController {
     return this.customerAuthService.login(dto);
   }
 
-  /** Conclui a reivindicação de uma conta criada pelo checkout. */
+  /**
+   * Conclui a reivindicação de uma conta criada pelo checkout.
+   *
+   * Token certo entrega a conta, então tentativa ilimitada é força bruta contra
+   * o token. O limite é folgado porque o guard conta ANTES da validação do
+   * corpo: quem erra a senha curta e corrige gasta tentativa sem ter chutado
+   * token nenhum.
+   */
   @Public()
+  @UseGuards(
+    LimitePorIp({
+      max: 10,
+      janelaMs: 15 * 60 * 1000,
+      mensagem: 'Muitas tentativas. Tente novamente em {minutos} minuto(s).',
+    })
+  )
   @Post('set-password')
   setPassword(@Body() dto: SetPasswordDto) {
     return this.customerAuthService.setPassword(dto);

@@ -1,5 +1,18 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { Public } from '../auth/public.decorator';
+import { ipDoCliente } from '../common/ip-do-cliente';
+import { LimitePorIp } from '../common/limite-por-ip.guard';
 import { OrdersService } from './orders.service';
 import { CreateOrderDto, FindOrdersQueryDto, UpdateOrderStatusDto } from './dto/order.dto';
 
@@ -7,7 +20,21 @@ import { CreateOrderDto, FindOrdersQueryDto, UpdateOrderStatusDto } from './dto/
 export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
+  /**
+   * O limite é folgado de propósito: cartão recusado faz a cliente tentar de
+   * novo, e tentar de novo é o comportamento que a loja QUER. Quinze pedidos em
+   * dez minutos do mesmo IP não é mais uma pessoa comprando.
+   */
   @Public()
+  @UseGuards(
+    LimitePorIp({
+      max: 15,
+      janelaMs: 10 * 60 * 1000,
+      mensagem:
+        'Muitos pedidos deste dispositivo em pouco tempo. ' +
+        'Tente novamente em {minutos} minuto(s) — ou fale com a gente no WhatsApp.',
+    })
+  )
   @Post()
   create(
     @Body() dto: CreateOrderDto,
@@ -15,11 +42,7 @@ export class OrdersController {
   ) {
     // O Asaas exige o IP do comprador no cartão. Atrás da Vercel, o IP real
     // está no x-forwarded-for; req.ip seria o do proxy.
-    const forwarded = req.headers['x-forwarded-for'];
-    const remoteIp =
-      (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0].trim() || req.ip;
-
-    return this.ordersService.create(dto, remoteIp);
+    return this.ordersService.create(dto, ipDoCliente(req));
   }
 
   @Get()

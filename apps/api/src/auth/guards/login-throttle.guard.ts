@@ -1,4 +1,5 @@
 import { CanActivate, ExecutionContext, HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import { ipDoCliente } from '../../common/ip-do-cliente';
 
 const MAX_ATTEMPTS = 5;
 const WINDOW_MS = 15 * 60 * 1000;
@@ -52,13 +53,8 @@ export class LoginThrottleGuard implements CanActivate {
     headers: Record<string, string | string[] | undefined>;
     body?: { email?: string };
   }): string {
-    const forwarded = request.headers['x-forwarded-for'];
-    const ip =
-      (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0].trim() ||
-      request.ip ||
-      'desconhecido';
     const email = (request.body?.email ?? '').toLowerCase().trim();
-    return `${ip}|${email}`;
+    return `${ipDoCliente(request)}|${email}`;
   }
 
   /** Impede que o mapa cresça sem limite ao longo da vida da instância. */

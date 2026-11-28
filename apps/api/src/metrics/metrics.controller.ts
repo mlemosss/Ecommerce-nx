@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { Public } from '../auth/public.decorator';
+import { LimitePorIp } from '../common/limite-por-ip.guard';
 import { MetricsService } from './metrics.service';
 import { RegistrarGastoDto, RegistrarVisitaDto } from './dto/metrics.dto';
 
@@ -14,7 +15,24 @@ export class MetricsController {
    * tem o que fazer com um erro daqui, e uma tela de loja que reclama porque o
    * contador falhou é pior do que um número um pouco baixo.
    */
+  /**
+   * O limite mais largo de todos, e por um motivo: esta rota é chamada a cada
+   * página que a cliente abre. Quem navega rápido pelo catálogo faz dezenas de
+   * chamadas em poucos minutos, e apertar aqui estragaria justamente a métrica
+   * que se quer proteger — a visitante mais interessada é a que mais dispara.
+   *
+   * O que 300 em dez minutos barra é o script que infla o contador. E inflar
+   * esse contador não é vandalismo inofensivo: é o número que a lojista olha
+   * para decidir quanto colocar em anúncio.
+   */
   @Public()
+  @UseGuards(
+    LimitePorIp({
+      max: 300,
+      janelaMs: 10 * 60 * 1000,
+      mensagem: 'Muitas requisições. Tente novamente em {minutos} minuto(s).',
+    })
+  )
   @Post('view')
   registrar(@Body() dto: RegistrarVisitaDto) {
     return this.metrics.registrar(dto.rota, dto.novaSessao === true, dto.canal);
