@@ -1,4 +1,10 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateProductDto,
@@ -50,6 +56,8 @@ function withParsedImages<T extends { id: string; images: string }>(
 
 @Injectable()
 export class ProductsService {
+  private readonly logger = new Logger(ProductsService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   private async uniqueSlug(name: string): Promise<string> {
@@ -289,13 +297,55 @@ export class ProductsService {
     return withParsedImages(updated);
   }
 
+  /**
+   * Ajuste manual de estoque pelo painel.
+   *
+   * O número gravado é absoluto — é o que a lojista contou na prateleira. O
+   * perigo é o intervalo entre a tela carregar e ela salvar: a tela mostra 5,
+   * uma venda leva o banco a 4, ela recebe 2 peças e digita 7. Gravando às
+   * cegas, a venda que acabou de entrar some do saldo e a loja passa a anunciar
+   * uma peça que não existe.
+   *
+   * Por isso o admin manda `expectedStock`, o número que estava na tela, e o
+   * `updateMany` condicional só grava se o banco ainda estiver nele. Se não
+   * estiver, 409 com o saldo atual: a lojista recarrega e decide de novo.
+   *
+   * Sem `expectedStock` grava como antes — é o admin antigo ainda em cache
+   * durante o deploy. Toda mudança fica no log com o antes e o depois, que é o
+   * único rastro de ajuste manual que existe.
+   */
   async updateVariantStock(variantId: string, dto: UpdateStockDto) {
-    const variant = await this.prisma.productVariant.findUnique({ where: { id: variantId } });
-    if (!variant) throw new NotFoundException('Variação não encontrada');
-    return this.prisma.productVariant.update({
+    const variant = await this.prisma.productVariant.findUnique({
       where: { id: variantId },
+      include: { product: { select: { name: true } } },
+    });
+    if (!variant) throw new NotFoundException('Variação não encontrada');
+
+    const { count } = await this.prisma.productVariant.updateMany({
+      where:
+        dto.expectedStock === undefined
+          ? { id: variantId }
+          : { id: variantId, stock: dto.expectedStock },
       data: { stock: dto.stock },
     });
+
+    if (count === 0) {
+      const atual = await this.prisma.productVariant.findUnique({
+        where: { id: variantId },
+        select: { stock: true },
+      });
+      throw new ConflictException(
+        `O estoque de ${variant.product?.name ?? 'esta peça'} (${variant.color}/${variant.size}) ` +
+          `mudou enquanto a tela estava aberta: agora está em ${atual?.stock ?? variant.stock}, ` +
+          `não em ${dto.expectedStock}. Provavelmente entrou uma venda. Confira e ajuste de novo.`
+      );
+    }
+
+    this.logger.log(
+      `AJUSTE MANUAL DE ESTOQUE: ${variant.product?.name ?? variantId} ` +
+        `(${variant.color}/${variant.size}) ${dto.expectedStock ?? variant.stock} -> ${dto.stock}.`
+    );
+    return { ...variant, stock: dto.stock };
   }
 
   async lowStock(threshold = 5) {

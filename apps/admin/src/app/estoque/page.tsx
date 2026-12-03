@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { TopBar } from '../../components/top-bar';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import type { Product } from '../../lib/types';
 
 const LOW_STOCK_THRESHOLD = 5;
@@ -29,6 +29,7 @@ export default function StockPage() {
   const [onlyLow, setOnlyLow] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [quaseVazias, setQuaseVazias] = useState<PrateleiraVazia[]>([]);
+  const [aviso, setAviso] = useState<string | null>(null);
 
   function load() {
     api.get<Product[]>('/products').then(setProducts);
@@ -48,13 +49,21 @@ export default function StockPage() {
     return onlyLow ? all.filter((r) => r.variant.stock <= LOW_STOCK_THRESHOLD) : all;
   }, [products, onlyLow]);
 
-  async function saveStock(variantId: string, stock: number) {
+  // `expectedStock` é o saldo que estava na tela. Se uma venda entrou depois
+  // que a página carregou, a API recusa (409) em vez de apagar a venda do
+  // saldo — e a tela recarrega com o número de verdade.
+  async function saveStock(variantId: string, stock: number, expectedStock: number) {
     setSavingId(variantId);
+    setAviso(null);
     try {
-      await api.patch(`/products/variants/${variantId}/stock`, { stock });
-      load();
+      await api.patch(`/products/variants/${variantId}/stock`, { stock, expectedStock });
+    } catch (erro) {
+      setAviso(
+        erro instanceof ApiError ? erro.message : 'Não foi possível salvar o estoque. Tente de novo.'
+      );
     } finally {
       setSavingId(null);
+      load();
     }
   }
 
@@ -108,6 +117,15 @@ export default function StockPage() {
           </div>
         )}
 
+        {aviso && (
+          <div
+            role="alert"
+            className="card mb-4 border border-red-200 bg-red-50 text-sm text-red-800"
+          >
+            {aviso}
+          </div>
+        )}
+
         <label className="flex items-center gap-2 text-sm font-medium">
           <input
             type="checkbox"
@@ -130,13 +148,22 @@ export default function StockPage() {
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                {/* A key inclui o saldo: o campo é não controlado (defaultValue),
+                    e sem remontar ele continuaria mostrando o número digitado
+                    depois que a tela recarrega com o saldo real. */}
                 <input
+                  key={`${variant.id}:${variant.stock}`}
                   type="number"
                   min="0"
+                  step="1"
                   defaultValue={variant.stock}
                   onBlur={(e) => {
                     const value = Number(e.target.value);
-                    if (value !== variant.stock) saveStock(variant.id, value);
+                    if (!Number.isInteger(value) || value < 0) {
+                      e.target.value = String(variant.stock);
+                      return;
+                    }
+                    if (value !== variant.stock) saveStock(variant.id, value, variant.stock);
                   }}
                   className={`w-16 rounded-lg border px-2 py-1.5 text-center text-sm ${
                     variant.stock <= LOW_STOCK_THRESHOLD

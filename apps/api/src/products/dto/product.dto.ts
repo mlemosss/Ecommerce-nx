@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -123,9 +124,19 @@ export class SetSaleDto {
 }
 
 export class UpdateStockDto {
-  @IsNumber()
+  @IsInt()
   @Min(0)
   stock!: number;
+
+  /**
+   * O saldo que a lojista via na tela ao digitar. O servidor só grava se o
+   * banco ainda estiver nele (ver `updateVariantStock`). Opcional para o admin
+   * antigo continuar funcionando durante o deploy. Pode ser negativo: venda
+   * acima do estoque deixa saldo negativo de propósito.
+   */
+  @IsOptional()
+  @IsInt()
+  expectedStock?: number;
 }
 
 export class ReplaceCatalogVariantDto {
