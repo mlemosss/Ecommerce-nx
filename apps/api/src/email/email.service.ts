@@ -16,6 +16,7 @@ import {
   paymentApprovedTemplate,
   reviewRequestTemplate,
   lowRatingAlertTemplate,
+  moneyAlertTemplate,
   EmailTemplate,
 } from './email-templates';
 
@@ -238,6 +239,26 @@ export class EmailService {
    * Vai para os mesmos endereços da cópia dos pedidos (`EMAIL_COPIA_PEDIDO`).
    * Sem eles ninguém é avisado, e isso fica no log em vez de passar calado.
    */
+  /**
+   * Dinheiro que pede decisão humana (chargeback, estorno fora do painel,
+   * pagamento em pedido cancelado ou sem pedido). Mesmos destinatários do aviso
+   * de avaliação baixa, e não passa pelo liga/desliga do fluxo: é aviso interno.
+   */
+  async sendMoneyAlert(data: { titulo: string; linhas: string[] }): Promise<void> {
+    const equipe = this.copiaDoPedido();
+    if (equipe.length === 0) {
+      this.logger.warn(
+        `Alerta de dinheiro "${data.titulo}" sem destino: EMAIL_COPIA_PEDIDO não está definida.`
+      );
+      return;
+    }
+    const { storeName } = await this.getSender();
+    const template = moneyAlertTemplate(storeName, this.getStorefrontUrl(), data);
+    for (const destino of equipe) {
+      await this.dispatch(destino, template);
+    }
+  }
+
   async sendLowRatingAlert(data: {
     productName: string;
     customerName: string;

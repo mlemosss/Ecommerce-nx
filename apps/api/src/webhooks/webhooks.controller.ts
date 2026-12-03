@@ -88,7 +88,7 @@ export class WebhooksController {
       } else if (body.event === EXPIRED_EVENT) {
         await this.ordersService.markCancelledByAsaasPaymentId(paymentId, { expired: true });
       } else if (CANCELLED_EVENTS.has(body.event)) {
-        await this.ordersService.markCancelledByAsaasPaymentId(paymentId);
+        await this.ordersService.markCancelledByAsaasPaymentId(paymentId, { event: body.event });
       }
     }
 

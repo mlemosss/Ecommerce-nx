@@ -545,6 +545,35 @@ function escapeHtml(value: string): string {
  * entrega, e é a chance de resolver antes que vire reclamação pública. O e-mail
  * já traz o necessário para agir: quem, qual pedido, o que escreveu.
  */
+/**
+ * Aviso interno de dinheiro que pede decisão humana: chargeback, estorno feito
+ * fora do painel, pagamento em pedido cancelado ou sem pedido. Texto puro em
+ * linhas: tudo é escapado, porque parte vem do Asaas e do pedido.
+ */
+export function moneyAlertTemplate(
+  storeName: string,
+  storefrontUrl: string,
+  data: { titulo: string; linhas: string[] }
+): EmailTemplate {
+  const corpo = data.linhas
+    .map(
+      (linha) =>
+        `<p style="margin:0 0 10px;color:#333;font-size:14px;line-height:1.6;">${escapeHtml(linha)}</p>`
+    )
+    .join('');
+  const body = `
+    ${corpo}
+    <p style="margin-top:20px;">
+      <a href="${storefrontUrl}/admin/pedidos" style="display:inline-block;background:#0b0b0d;color:#fff;text-decoration:none;font-size:13px;font-weight:600;padding:12px 18px;">
+        Abrir pedidos no painel
+      </a>
+    </p>`;
+  return {
+    subject: `[Dinheiro] ${data.titulo.replace(/[\r\n]+/g, ' ')}`,
+    html: layout(storeName, escapeHtml(data.titulo), body, storefrontUrl),
+  };
+}
+
 export function lowRatingAlertTemplate(
   storeName: string,
   storefrontUrl: string,

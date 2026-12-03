@@ -107,7 +107,9 @@ describe('WebhooksController — despacho', () => {
 
     await t.receber('PAYMENT_REFUNDED', 'cmpedido1');
 
-    expect(t.orders.markCancelledByAsaasPaymentId).toHaveBeenCalledWith('pay_1');
+    expect(t.orders.markCancelledByAsaasPaymentId).toHaveBeenCalledWith('pay_1', {
+      event: 'PAYMENT_REFUNDED',
+    });
     expect(t.sales.markCancelledByAsaasPaymentId).not.toHaveBeenCalled();
   });
 

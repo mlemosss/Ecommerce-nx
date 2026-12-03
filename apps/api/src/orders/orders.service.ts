@@ -16,7 +16,13 @@ import { MetaCapiService } from '../meta/meta-capi.service';
 import { effectivePrice } from '../products/pricing';
 import { discountPercentFor, parseTiers } from '../products/progressive-discount';
 import { SettingsService } from '../settings/settings.service';
+import { resolverParcelas } from './parcelas';
 import { ShippingService } from '../shipping/shipping.service';
+
+/** Valor para texto de alerta. Não lança: alerta não pode derrubar webhook. */
+function reais(valor: number | null | undefined): string {
+  return typeof valor === 'number' ? `R$ ${valor.toFixed(2).replace('.', ',')}` : 'valor não informado';
+}
 import { CreateOrderDto, FindOrdersQueryDto, UpdateOrderStatusDto } from './dto/order.dto';
 
 const BILLING_TYPE: Record<CreateOrderDto['paymentMethod'], 'PIX' | 'CREDIT_CARD' | 'BOLETO'> = {
@@ -578,6 +584,14 @@ export class OrdersService {
 
   /** `remoteIp` é o IP de quem está comprando — o Asaas exige no cartão. */
   async create(dto: CreateOrderDto, remoteIp?: string) {
+    // Antes de gravar qualquer coisa: parcelamento acima do anunciado é recusado
+    // aqui, sem deixar cliente atualizada nem pedido pela metade.
+    const parcelas = resolverParcelas(
+      dto.installmentCount,
+      dto.paymentMethod,
+      (await this.settings.get().catch(() => null))?.maxInstallments
+    );
+
     /**
      * Cadastro existente não é reescrito por quem não provou ser dono dele.
      *
@@ -759,9 +773,8 @@ export class OrdersService {
         description: `Pedido ${order.orderNumber}`,
         externalReference: order.id,
         // Parcelamento: a loja anuncia 3x, então precisa pedir ao Asaas.
-        ...(dto.paymentMethod === 'cartao' && dto.installmentCount && dto.installmentCount > 1
-          ? { installmentCount: dto.installmentCount, totalValue: order.total }
-          : {}),
+        // O número já passou pelo teto das Configurações em `resolverParcelas`.
+        ...(parcelas > 1 ? { installmentCount: parcelas, totalValue: order.total } : {}),
         // Checkout transparente. Estes campos não são gravados em lugar nenhum.
         ...(payingWithCard
           ? {
@@ -1351,6 +1364,13 @@ export class OrdersService {
         `Pagamento ${asaasPaymentId} confirmado no Asaas e não achou pedido nenhum` +
           `${externalReference ? ` (externalReference: ${externalReference})` : ' (sem externalReference)'}.`
       );
+      await this.alertarEquipe('Pagamento sem pedido', [
+        `O Asaas confirmou o pagamento ${asaasPaymentId}` +
+          `${externalReference ? ` (referência ${externalReference})` : ''}, e nenhum pedido da loja ` +
+          'corresponde a ele.',
+        'O dinheiro entrou. Procure a cobrança no painel do Asaas para saber quem pagou e o quê, ' +
+          'e combine com a cliente: refazer o pedido ou devolver o valor.',
+      ]);
       return null;
     }
 
@@ -1377,6 +1397,12 @@ export class OrdersService {
           'o estoque não foi mexido. Confira no painel do Asaas se o valor precisa ser estornado ' +
           'ou se a venda vai ser refeita.'
       );
+      await this.alertarEquipe(`Pagamento em pedido cancelado: ${order.orderNumber}`, [
+        `O Asaas confirmou o pagamento ${asaasPaymentId} do pedido ${order.orderNumber} ` +
+          `(${order.customerName}, ${reais(order.total)}), que está CANCELADO.`,
+        'O pedido não foi reaberto e o estoque não foi mexido. Confira se a peça ainda existe: ' +
+          'se sim, refaça a venda; se não, devolva o valor pelo painel do Asaas.',
+      ]);
       return order;
     }
 
@@ -1438,6 +1464,19 @@ export class OrdersService {
   }
 
   /**
+   * E-mail para a equipe sobre dinheiro que pede decisão. Nunca derruba quem
+   * chamou: é aviso dentro de webhook, e webhook que falha o Asaas reenvia e,
+   * depois de várias falhas, suspende a fila inteira.
+   */
+  private async alertarEquipe(titulo: string, linhas: string[]) {
+    try {
+      await this.emailService.sendMoneyAlert({ titulo, linhas });
+    } catch (erro) {
+      this.logger.error(`Alerta "${titulo}" não saiu por e-mail: ${erro}`);
+    }
+  }
+
+  /**
    * Cancela o pedido a partir de um evento do Asaas e devolve as peças.
    *
    * `expired` marca o vencimento de boleto, que é diferente de estorno e de
@@ -1446,7 +1485,10 @@ export class OrdersService {
    * lojista marcou na mão) — cancelar aí virava o pedido postado em
    * "cancelado" e devolvia ao estoque uma peça que já saiu de casa.
    */
-  async markCancelledByAsaasPaymentId(asaasPaymentId: string, options: { expired?: boolean } = {}) {
+  async markCancelledByAsaasPaymentId(
+    asaasPaymentId: string,
+    options: { expired?: boolean; event?: string } = {}
+  ) {
     const order = await this.prisma.order.findFirst({
       where: { asaasPaymentId },
       include: { items: true },
@@ -1477,6 +1519,28 @@ export class OrdersService {
         `Evento de cancelamento no pedido ${order.orderNumber}, que está "${order.status}". ` +
           'Ignorado de propósito — conferir no Asaas e resolver na mão se for estorno real.'
       );
+      // Chargeback e estorno feito direto no Asaas são dinheiro saindo de um
+      // pedido que a loja considera pago — talvez já postado. Isso pede alguém.
+      // PAYMENT_DELETED não avisa: é a própria lojista apagando cobrança
+      // duplicada, como o log de duplicidade pede.
+      const tipo =
+        options.event === 'PAYMENT_CHARGEBACK_REQUESTED'
+          ? 'Chargeback'
+          : options.event === 'PAYMENT_REFUNDED'
+            ? 'Estorno no Asaas'
+            : null;
+      if (tipo) {
+        await this.alertarEquipe(`${tipo} no pedido ${order.orderNumber}`, [
+          `O Asaas avisou ${tipo.toLowerCase()} na cobrança ${asaasPaymentId}, do pedido ` +
+            `${order.orderNumber} (${order.customerName}, ${reais(order.total)}).`,
+          `O pedido está "${order.status}" e NÃO foi mexido: estoque e status continuam como estavam.`,
+          tipo === 'Chargeback'
+            ? 'A cliente contestou a compra no cartão. Responda a contestação no painel do Asaas ' +
+              '(comprovante de entrega, rastreio, conversa) dentro do prazo, ou o valor é perdido.'
+            : 'Se o estorno foi combinado com a cliente, cancele o pedido no painel; se ninguém ' +
+              'fez esse estorno, confira o painel do Asaas agora.',
+        ]);
+      }
       return order;
     }
 
