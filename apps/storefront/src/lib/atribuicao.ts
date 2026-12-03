@@ -1,6 +1,8 @@
 import { getConsent } from './cookie-consent';
 
 const CHAVE = 'no-excuse:atribuicao';
+/** O canal de entrada desta aba. Some ao fechar a aba, como a sessão do contador. */
+const CHAVE_CANAL_DA_SESSAO = 'no-excuse:canal-da-sessao';
 
 /**
  * Por quanto tempo um clique continua respondendo pela venda.
@@ -59,33 +61,25 @@ export function registrarOrigem(): void {
       gclid: consentiu ? limpar(params.get('gclid')) : undefined,
     };
 
+    const externo = dominioDeOrigem();
+
+    // O canal DESTA visita, decidido na primeira página da aba e só por ela.
+    // A origem guardada por 30 dias (abaixo) é para a venda; usada para contar
+    // visitas, ela creditava ao anúncio toda volta direta do mês inteiro.
+    try {
+      if (!window.sessionStorage.getItem(CHAVE_CANAL_DA_SESSAO)) {
+        window.sessionStorage.setItem(CHAVE_CANAL_DA_SESSAO, classificar({ ...nova, referrer: externo }));
+      }
+    } catch {
+      // Sem sessionStorage a visita conta como Direto; a venda não é afetada.
+    }
+
     const temCampanha = Boolean(nova.utmSource || nova.utmCampaign || nova.gclid);
     if (!temCampanha) {
       // Sem campanha na URL: registra a origem só se ainda não houver nenhuma.
       // O referrer de uma visita direta não pode apagar o anúncio que trouxe a
       // pessoa ontem.
       if (lerOrigem()) return;
-    }
-
-    /**
-     * Só o domínio de onde ela veio, nunca o endereço inteiro.
-     *
-     * O referrer completo carrega a query string do outro site, e ali cabe
-     * qualquer coisa — um e-mail num link de newsletter, um token, o termo que
-     * alguém digitou. Nada disso é da conta da loja, e guardar por descuido é
-     * como um vazamento começa.
-     *
-     * Para o que a atribuição precisa saber — se veio do Instagram, do Google
-     * ou de fora — o domínio basta.
-     */
-    const referrer = document.referrer;
-    let externo: string | undefined;
-    if (referrer && !referrer.startsWith(window.location.origin)) {
-      try {
-        externo = new URL(referrer).hostname.replace(/^www\./, '') || undefined;
-      } catch {
-        externo = undefined;
-      }
     }
 
     window.localStorage.setItem(
@@ -99,6 +93,27 @@ export function registrarOrigem(): void {
     );
   } catch {
     // Armazenamento bloqueado: a loja funciona igual, só sem saber a origem.
+  }
+}
+
+/**
+ * Só o domínio de onde ela veio, nunca o endereço inteiro.
+ *
+ * O referrer completo carrega a query string do outro site, e ali cabe
+ * qualquer coisa — um e-mail num link de newsletter, um token, o termo que
+ * alguém digitou. Nada disso é da conta da loja, e guardar por descuido é
+ * como um vazamento começa.
+ *
+ * Para o que a atribuição precisa saber — se veio do Instagram, do Google
+ * ou de fora — o domínio basta.
+ */
+function dominioDeOrigem(): string | undefined {
+  const referrer = document.referrer;
+  if (!referrer || referrer.startsWith(window.location.origin)) return undefined;
+  try {
+    return new URL(referrer).hostname.replace(/^www\./, '') || undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -132,28 +147,46 @@ export function origemDoPedido(): Omit<Atribuicao, 'em'> {
 }
 
 /**
- * Em qual canal esta visita entra.
- *
- * O mesmo critério do servidor, para os dois números baterem. Pago antes de
- * orgânico, sempre: quem chega por anúncio do Instagram traz o referrer do
- * Instagram junto, e classificar pelo referrer creditaria ao orgânico uma
- * visita que foi paga — que é o erro que faz o anúncio parecer inútil.
+ * Em qual canal esta visita entra: o de como ELA chegou, decidido na primeira
+ * página da aba por `registrarOrigem`. Quem voltou digitando o endereço é
+ * Direto, mesmo que tenha clicado num anúncio na semana passada — a venda
+ * dela, essa sim, continua com o anúncio (`origemDoPedido`).
  */
 export function canalDaVisita(): string {
-  const origem = lerOrigem();
-  if (!origem) return 'Direto';
+  try {
+    return window.sessionStorage.getItem(CHAVE_CANAL_DA_SESSAO) ?? 'Direto';
+  } catch {
+    return 'Direto';
+  }
+}
 
+/**
+ * O canal de uma origem. O mesmo critério do servidor (`classificarCanal` na
+ * API), para os dois números baterem — mudou um, muda o outro.
+ *
+ * Pago antes de orgânico, sempre: quem chega por anúncio do Instagram traz o
+ * referrer do Instagram junto, e classificar pelo referrer creditaria ao
+ * orgânico uma visita que foi paga.
+ */
+export function classificar(origem: Omit<Atribuicao, 'em'>): string {
   const fonte = (origem.utmSource ?? '').toLowerCase();
   const meio = (origem.utmMedium ?? '').toLowerCase();
   const pago = /cpc|ppc|paid|ads|anuncio|anúncio/.test(meio);
+  // `ig` e `fb` só como palavra: solto, "ig" casava com "bigcommerce".
+  const ehInstagram = /instagram|(^|[^a-z])ig([^a-z]|$)/.test(fonte);
+  const ehFacebook = /facebook|(^|[^a-z])fb([^a-z]|$)/.test(fonte);
 
   if (origem.gclid) return 'Google Ads';
-  if (/facebook|instagram|meta|fb|ig/.test(fonte) && (pago || !meio)) return 'Meta Ads';
+  // Sem medium, só é anúncio se tiver campanha: o Instagram cola `utm_source`
+  // sozinho em link compartilhado (`ig_web_copy_link`).
+  if ((ehInstagram || ehFacebook || fonte === 'meta') && (pago || (!meio && origem.utmCampaign))) {
+    return 'Meta Ads';
+  }
   if (fonte === 'google' && pago) return 'Google Ads';
 
   if (fonte) {
-    if (/instagram|ig/.test(fonte)) return 'Instagram';
-    if (/facebook|fb/.test(fonte)) return 'Facebook';
+    if (ehInstagram) return 'Instagram';
+    if (ehFacebook) return 'Facebook';
     if (fonte === 'google') return 'Google';
     return 'Outros';
   }

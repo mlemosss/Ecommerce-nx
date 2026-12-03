@@ -61,21 +61,31 @@ export type Canal =
 export function classificarCanal(dados: {
   utmSource?: string | null;
   utmMedium?: string | null;
+  utmCampaign?: string | null;
   gclid?: string | null;
   referrer?: string | null;
 }): Canal {
   const fonte = (dados.utmSource ?? '').toLowerCase();
   const meio = (dados.utmMedium ?? '').toLowerCase();
   const pago = /cpc|ppc|paid|ads|anuncio|an[uú]ncio/.test(meio);
+  // `ig` e `fb` só como palavra (ig, ig_story, fb_ad): solto, "ig" casava
+  // com "bigcommerce".
+  const ehInstagram = /instagram|(^|[^a-z])ig([^a-z]|$)/.test(fonte);
+  const ehFacebook = /facebook|(^|[^a-z])fb([^a-z]|$)/.test(fonte);
 
   if (dados.gclid) return 'Google Ads';
-  if (/facebook|instagram|meta|fb|ig/.test(fonte) && (pago || !meio)) return 'Meta Ads';
+  // Sem medium, só é anúncio se tiver campanha. O Instagram cola `utm_source`
+  // sozinho em link compartilhado (`ig_web_copy_link`); anúncio configurado
+  // traz no mínimo o nome da campanha.
+  if ((ehInstagram || ehFacebook || fonte === 'meta') && (pago || (!meio && dados.utmCampaign))) {
+    return 'Meta Ads';
+  }
   if (fonte === 'google' && pago) return 'Google Ads';
 
   if (fonte) {
     // Campanha marcada à mão que não é anúncio: link da bio, e-mail, WhatsApp.
-    if (/instagram|ig/.test(fonte)) return 'Instagram';
-    if (/facebook|fb/.test(fonte)) return 'Facebook';
+    if (ehInstagram) return 'Instagram';
+    if (ehFacebook) return 'Facebook';
     if (fonte === 'google') return 'Google';
     return 'Outros';
   }
