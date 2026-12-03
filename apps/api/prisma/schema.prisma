@@ -210,6 +210,9 @@ model SaleItem {
   productVariant   ProductVariant @relation(fields: [productVariantId], references: [id])
   quantity         Int
   unitPrice        Float
+  // Custo da peça no dia da venda, para o CMV não mudar quando o custo for
+  // reajustado depois. Nulo em venda anterior a 03/12/2026: o painel usa o custo atual.
+  unitCost         Float?
 
   @@map("sale_items")
 }
@@ -380,6 +383,10 @@ model OrderItem {
   color       String
   quantity    Int
   unitPrice   Float
+  // Custo da peça no dia da compra. Sem ele o CMV usava o custo de hoje, e
+  // renomear a cor da variação zerava o custo do item. Nulo em pedido anterior
+  // a 03/12/2026: o painel usa o custo atual.
+  unitCost    Float?
 
   @@map("order_items")
 }

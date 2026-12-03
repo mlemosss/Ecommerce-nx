@@ -86,7 +86,12 @@ export class SalesService {
     checkStock: boolean
   ) {
     let total = 0;
-    const itemsData: { productVariantId: string; quantity: number; unitPrice: number }[] = [];
+    const itemsData: {
+      productVariantId: string;
+      quantity: number;
+      unitPrice: number;
+      unitCost: number;
+    }[] = [];
 
     for (const item of items) {
       const variant = await tx.productVariant.findUnique({
@@ -103,7 +108,13 @@ export class SalesService {
       }
       const unitPrice = variant.price ?? variant.product.price;
       total += unitPrice * item.quantity;
-      itemsData.push({ productVariantId: variant.id, quantity: item.quantity, unitPrice });
+      itemsData.push({
+        productVariantId: variant.id,
+        quantity: item.quantity,
+        unitPrice,
+        // Custo do dia da venda, gravado para o CMV não mudar com reajuste.
+        unitCost: variant.costPrice ?? variant.product.costPrice,
+      });
     }
 
     return { itemsData, total: round2(total) };

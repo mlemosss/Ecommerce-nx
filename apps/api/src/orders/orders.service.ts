@@ -370,6 +370,7 @@ export class OrdersService {
       color: string;
       quantity: number;
       unitPrice: number;
+      unitCost: number;
     }[] = [];
 
     for (const item of items) {
@@ -378,7 +379,10 @@ export class OrdersService {
         select: {
           stock: true,
           price: true,
-          product: { select: { name: true, price: true, compareAtPrice: true, active: true } },
+          costPrice: true,
+          product: {
+            select: { name: true, price: true, compareAtPrice: true, active: true, costPrice: true },
+          },
         },
       });
 
@@ -421,6 +425,8 @@ export class OrdersService {
         // Mesma função que o catálogo usa: em promoção vale o preço promocional
         // do produto; fora dela, o preço da variação quando existe.
         unitPrice: effectivePrice(variant.product, variant.price),
+        // O custo de hoje fica gravado: é o CMV deste pedido para sempre.
+        unitCost: variant.costPrice ?? variant.product.costPrice,
       });
     }
 

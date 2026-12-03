@@ -184,7 +184,10 @@ export class DashboardService {
         monthSales.flatMap((sale) =>
           sale.items.map(
             (item) =>
-              item.quantity * (item.productVariant.costPrice ?? item.productVariant.product.costPrice)
+              item.quantity *
+              (item.unitCost ??
+                item.productVariant.costPrice ??
+                item.productVariant.product.costPrice)
           )
         )
       ) +
@@ -192,7 +195,11 @@ export class DashboardService {
         monthOrders.flatMap((order) =>
           order.items.map(
             (item) =>
-              item.quantity * (custoDaVariacao.get(`${item.productId}|${item.color}|${item.size}`) ?? 0)
+              item.quantity *
+              // O custo do dia da compra; pedido antigo, sem ele, usa o de hoje.
+              (item.unitCost ??
+                custoDaVariacao.get(`${item.productId}|${item.color}|${item.size}`) ??
+                0)
           )
         )
       );
