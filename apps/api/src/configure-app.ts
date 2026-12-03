@@ -3,10 +3,13 @@ import { HttpAdapterHost } from '@nestjs/core';
 import { json, urlencoded } from 'express';
 import { requestContextMiddleware } from './common/request-context';
 import { PrismaExceptionFilter } from './common/prisma-exception.filter';
+import { origemPermitida } from './common/cors';
 
 export function configureApp(app: INestApplication): void {
   app.setGlobalPrefix('api');
-  app.enableCors();
+  // Origem fora da lista não é bloqueada aqui: só não recebe os cabeçalhos de
+  // CORS, e o navegador recusa a resposta. Ver `common/cors.ts`.
+  app.enableCors({ origin: (origem, responder) => responder(null, origemPermitida(origem)) });
   // Antes de tudo: guarda a URL pública desta requisição, usada para montar as
   // URLs absolutas das fotos de produto.
   app.use(requestContextMiddleware);
