@@ -58,7 +58,7 @@ cós que não enrola) vira algo que ela vê, não que lê.
   de fotos.
   ```ts
   export const HERO_GIRO = {
-    productSlug: 'legging-energy', // conferir o slug real no cadastro
+    productSlug: 'legging', // slug real da Legging Energy
     titulo: 'Gire. Aproxime. Agache sem medo.',
     frase: 'Veja a peça de todos os lados e a trama de perto antes de comprar.',
     quadros: 36,
