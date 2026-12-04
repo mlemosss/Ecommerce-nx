@@ -8,6 +8,7 @@ const tools = [
   { href: '/estoque', label: 'Estoque', icon: 'M21 8V7l-3-4H6L3 7v1m18 0H3m18 0-1 12H4L3 8', color: 'text-blue-600' },
   { href: '/carrinhos', label: 'Carrinhos parados', icon: 'M3 3h2l.4 2M7 13h10l3-8H5.4M7 13 5.4 5M7 13l-1.2 4.6A1 1 0 0 0 6.76 19H18M9 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm9 0a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z', color: 'text-rose-600' },
   { href: '/avise-me', label: 'Avise-me', icon: 'M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0', color: 'text-amber-600' },
+  { href: '/newsletter', label: 'Newsletter', icon: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm0 1 8 7 8-7', color: 'text-sky-600' },
   // Sai de dentro de Gerencial para o menu principal: com o link de avaliação
   // sem login funcionando, aprovar avaliação vira tarefa de rotina.
   { href: '/avaliacoes', label: 'Avaliações', icon: 'm12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1L12 2Z', color: 'text-amber-500' },
