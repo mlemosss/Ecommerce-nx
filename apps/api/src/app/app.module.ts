@@ -61,6 +61,7 @@ import { NewsletterModule } from '../newsletter/newsletter.module';
     QuotesModule,
     ShippingModule,
     StockAlertsModule,
+    NewsletterModule,
   ],
 })
 export class AppModule {}

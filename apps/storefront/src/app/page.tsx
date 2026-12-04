@@ -9,6 +9,7 @@ import { TestimonialsSection } from '../components/testimonials-section';
 import { MuralDeFotos } from '../components/mural-de-fotos';
 import { getMural, getNewsletterOffer, getSettings, getTestimonials } from '../lib/api';
 import { formatPrice } from '../lib/format';
+import { textoDaNewsletter } from '../lib/texto-da-newsletter';
 import type { Category, Product } from '../lib/types';
 
 /**
@@ -62,12 +63,10 @@ export default async function HomePage() {
   const testimonials = await getTestimonials();
   const mural = await getMural();
 
-  // Sem cupom válido, a seção não promete desconto — o título das
-  // Configurações costuma falar em "10%".
+  // Sem cupom válido, a seção não promete desconto; com cupom, o título diz o
+  // percentual dele, e não o "10%" escrito à mão nas Configurações.
   const ofertaDaNewsletter = await getNewsletterOffer();
-  const tituloNewsletter = ofertaDaNewsletter > 0 ? settings.newsletterTitle : 'Novidades em primeira mão';
-  const fraseNewsletter =
-    ofertaDaNewsletter > 0 ? settings.newsletterSubtitle : 'Lançamentos e reposições direto no seu e-mail.';
+  const { titulo: tituloNewsletter, frase: fraseNewsletter } = textoDaNewsletter(ofertaDaNewsletter, settings);
 
   const featured = products.slice(0, 8);
 
