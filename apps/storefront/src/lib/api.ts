@@ -346,6 +346,38 @@ export async function registerStockAlert(data: {
   }
 }
 
+/** Cadastro na newsletter da home. Como o avise-me: devolve objeto, nunca lança. */
+export async function subscribeNewsletter(email: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const res = await fetch(`${API_URL}/newsletter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    if (res.ok) return { ok: true, message: '' };
+    const body = await res.json().catch(() => ({}));
+    const message = Array.isArray(body?.message) ? body.message[0] : body?.message;
+    return { ok: false, message: message || 'Não foi possível cadastrar agora. Tente de novo.' };
+  } catch {
+    return { ok: false, message: 'Não foi possível cadastrar agora. Tente de novo.' };
+  }
+}
+
+/**
+ * O desconto que a home pode prometer. Zero quando não há cupom válido — ou
+ * quando a API não responde: na dúvida, não prometer.
+ */
+export async function getNewsletterOffer(): Promise<number> {
+  try {
+    const res = await fetch(`${API_URL}/newsletter/oferta`, { next: { revalidate: 60 } });
+    if (!res.ok) return 0;
+    const body = (await res.json()) as { percent?: number };
+    return typeof body.percent === 'number' ? body.percent : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export interface ReviewLinkProduct {
   productId: string;
   productName: string;

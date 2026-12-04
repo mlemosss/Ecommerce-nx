@@ -7,7 +7,7 @@ import { SeaBackdrop } from '../components/sea-backdrop';
 import { SaleIntro } from '../components/sale-intro';
 import { TestimonialsSection } from '../components/testimonials-section';
 import { MuralDeFotos } from '../components/mural-de-fotos';
-import { getMural, getSettings, getTestimonials } from '../lib/api';
+import { getMural, getNewsletterOffer, getSettings, getTestimonials } from '../lib/api';
 import { formatPrice } from '../lib/format';
 import type { Category, Product } from '../lib/types';
 
@@ -61,6 +61,13 @@ export default async function HomePage() {
   const settings = await getSettings();
   const testimonials = await getTestimonials();
   const mural = await getMural();
+
+  // Sem cupom válido, a seção não promete desconto — o título das
+  // Configurações costuma falar em "10%".
+  const ofertaDaNewsletter = await getNewsletterOffer();
+  const tituloNewsletter = ofertaDaNewsletter > 0 ? settings.newsletterTitle : 'Novidades em primeira mão';
+  const fraseNewsletter =
+    ofertaDaNewsletter > 0 ? settings.newsletterSubtitle : 'Lançamentos e reposições direto no seu e-mail.';
 
   const featured = products.slice(0, 8);
 
@@ -265,13 +272,13 @@ export default async function HomePage() {
         <div className="container-page grid items-center gap-10 lg:grid-cols-2 lg:gap-16">
           <div>
             <p className="eyebrow text-ink/50">Newsletter</p>
-            <h2 className="section-title mt-3">{settings.newsletterTitle}</h2>
+            <h2 className="section-title mt-3">{tituloNewsletter}</h2>
             <p className="mt-4 max-w-md text-sm leading-relaxed text-ink/60">
-              {settings.newsletterSubtitle}
+              {fraseNewsletter}
             </p>
           </div>
           <div className="lg:justify-self-end">
-            <NewsletterForm />
+            <NewsletterForm comDesconto={ofertaDaNewsletter > 0} />
           </div>
         </div>
       </section>
