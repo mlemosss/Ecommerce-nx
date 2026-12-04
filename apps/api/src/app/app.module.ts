@@ -28,6 +28,7 @@ import { CustomPaymentsModule } from '../custom-payments/custom-payments.module'
 import { QuotesModule } from '../quotes/quotes.module';
 import { ShippingModule } from '../shipping/shipping.module';
 import { StockAlertsModule } from '../stock-alerts/stock-alerts.module';
+import { NewsletterModule } from '../newsletter/newsletter.module';
 
 @Module({
   imports: [

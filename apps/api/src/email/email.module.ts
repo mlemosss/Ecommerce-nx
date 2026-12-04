@@ -3,6 +3,7 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { EmailFlowModule } from '../email-flow/email-flow.module';
 import { ShippingModule } from '../shipping/shipping.module';
 import { StockAlertsModule } from '../stock-alerts/stock-alerts.module';
+import { NewsletterModule } from '../newsletter/newsletter.module';
 import { EmailService } from './email.service';
 import { EmailSchedulerService } from './email-scheduler.service';
 import { EmailSchedulerController } from './email-scheduler.controller';
@@ -17,6 +18,7 @@ import { EmailSchedulerController } from './email-scheduler.controller';
     EmailFlowModule,
     forwardRef(() => StockAlertsModule),
     forwardRef(() => ShippingModule),
+    forwardRef(() => NewsletterModule),
   ],
   controllers: [EmailSchedulerController],
   providers: [EmailService, EmailSchedulerService],

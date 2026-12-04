@@ -2,6 +2,7 @@ import { forwardRef, Inject, Injectable, Logger, NotFoundException } from '@nest
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
+import { linhaCsv } from './csv';
 import { CupomDeBoasVindas, ProdutoDaVitrine } from '../email/email-templates';
 
 const SETTINGS_ID = 'singleton';
@@ -13,6 +14,21 @@ const LOTE = 100;
 
 function novoToken(): string {
   return randomBytes(24).toString('base64url');
+}
+
+export interface InscritaNoPainel {
+  id: string;
+  email: string;
+  source: string;
+  createdAt: Date;
+  unsubscribedAt: Date | null;
+  step: string;
+  jaComprou: boolean;
+}
+
+export interface PainelDaNewsletter {
+  inscritas: InscritaNoPainel[];
+  cupom: { code: string | null; percent: number; valido: boolean };
 }
 
 @Injectable()
@@ -198,5 +214,47 @@ export class NewsletterService {
       .filter((p): p is NonNullable<typeof p> => Boolean(p))
       .slice(0, 3)
       .map(({ name, slug, price }) => ({ name, slug, price }));
+  }
+
+  async painel(agora = new Date()): Promise<PainelDaNewsletter> {
+    const inscritas = await this.prisma.newsletterSubscriber.findMany({
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, email: true, source: true, createdAt: true, unsubscribedAt: true, step: true },
+    });
+    const compradoras = inscritas.length
+      ? await this.prisma.order.findMany({
+          where: {
+            customerEmail: { in: inscritas.map((i) => i.email), mode: 'insensitive' },
+            status: { in: STATUS_PAGOS },
+          },
+          select: { customerEmail: true },
+          distinct: ['customerEmail'],
+        })
+      : [];
+    const comprou = new Set(compradoras.map((o) => o.customerEmail.toLowerCase()));
+
+    const s = await this.prisma.storeSettings.findUnique({
+      where: { id: SETTINGS_ID },
+      select: { welcomeCouponCode: true, welcomeCouponPercent: true },
+    });
+    const valido = (await this.cupomDeBoasVindas(agora)) !== null;
+
+    return {
+      inscritas: inscritas.map((i) => ({ ...i, jaComprou: comprou.has(i.email.toLowerCase()) })),
+      cupom: {
+        code: s?.welcomeCouponCode?.trim().toUpperCase() || null,
+        percent: s?.welcomeCouponPercent ?? 0,
+        valido,
+      },
+    };
+  }
+
+  /** Para público personalizado no Meta. Só ativas: quem saiu não pode ir. */
+  async exportarCsv(): Promise<{ csv: string }> {
+    const { inscritas } = await this.painel();
+    const linhas = inscritas
+      .filter((i) => !i.unsubscribedAt)
+      .map((i) => linhaCsv([i.email, i.createdAt.toISOString().slice(0, 10), i.jaComprou ? 'sim' : 'nao']));
+    return { csv: [linhaCsv(['email', 'inscrita_em', 'ja_comprou']), ...linhas].join('\n') + '\n' };
   }
 }
