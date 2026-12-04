@@ -18,12 +18,20 @@ import {
   lowRatingAlertTemplate,
   moneyAlertTemplate,
   EmailTemplate,
+  newsletterBoasVindasTemplate,
+  newsletterQuemSomosTemplate,
+  newsletterMaisPedidasTemplate,
+  CupomDeBoasVindas,
+  ProdutoDaVitrine,
 } from './email-templates';
 
 const RESEND_URL = 'https://api.resend.com/emails';
 const SETTINGS_ID = 'singleton';
 /** Domínio canônico da loja — o mesmo que o storefront declara na tag `canonical`. */
 const CANONICAL_STOREFRONT_URL = 'https://www.noexcusenx.com.br';
+
+export type EtapaDaNewsletter = 'd0' | 'd3' | 'd7';
+export type ResultadoDoEnvio = 'enviado' | 'desligado' | 'falhou';
 
 @Injectable()
 export class EmailService {
@@ -84,14 +92,14 @@ export class EmailService {
     to: string,
     template: EmailTemplate,
     options: { copiaOculta?: string[] } = {}
-  ): Promise<void> {
+  ): Promise<boolean> {
     const apiKey = process.env.RESEND_API_KEY;
     if (!apiKey) {
       if (!this.warnedMissingKey) {
         this.logger.warn('RESEND_API_KEY não configurada — envio de e-mails desativado (no-op).');
         this.warnedMissingKey = true;
       }
-      return;
+      return false;
     }
 
     try {
@@ -113,12 +121,15 @@ export class EmailService {
       if (!res.ok) {
         const body = await res.text().catch(() => '');
         this.logger.error(`Falha ao enviar e-mail via Resend (status ${res.status}): ${body}`);
+        return false;
       } else {
         const body = await res.json().catch(() => ({}));
         this.logger.log(`E-mail enviado via Resend (id ${body?.id ?? '?'}) para ${to}: "${template.subject}"`);
+        return true;
       }
     } catch (err) {
       this.logger.error(`Erro ao enviar e-mail via Resend: ${err instanceof Error ? err.message : err}`);
+      return false;
     }
   }
 
@@ -326,5 +337,47 @@ export class EmailService {
     const { storeName } = await this.getSender();
     const template = abandonedCartTemplate(storeName, this.getStorefrontUrl(), cart);
     await this.sendIfEnabled('carrinho_abandonado', cart.email, template);
+  }
+
+  /**
+   * Uma etapa da newsletter. Diferente dos outros envios, devolve o resultado:
+   * quem chama precisa saber se avança a inscrita (enviado ou etapa desligada)
+   * ou se tenta de novo na próxima rodada (falhou). Etapa desligada avança — se
+   * ficasse parada, religar o interruptor dispararia meses de D3 atrasado.
+   */
+  async sendNewsletter(
+    etapa: EtapaDaNewsletter,
+    to: string,
+    d: { token: string; cupom: CupomDeBoasVindas | null; produtos?: ProdutoDaVitrine[] }
+  ): Promise<ResultadoDoEnvio> {
+    if (!(await this.emailFlow.isEnabled(`newsletter_${etapa}`))) return 'desligado';
+
+    const { storeName } = await this.getSender();
+    const url = this.getStorefrontUrl();
+    const descadastroUrl = `${url}/descadastro?t=${encodeURIComponent(d.token)}`;
+    // Percentual inválido (NaN, <= 0) vira "sem cupom": o e-mail não promete desconto quebrado.
+    const cupom =
+      d.cupom && Number.isFinite(d.cupom.percent) && d.cupom.percent > 0 ? d.cupom : null;
+
+    let template: EmailTemplate;
+    if (etapa === 'd0') {
+      template = newsletterBoasVindasTemplate(storeName, url, { cupom, descadastroUrl });
+    } else if (etapa === 'd3') {
+      const settings = await this.prisma.storeSettings.findUnique({ where: { id: SETTINGS_ID } });
+      template = newsletterQuemSomosTemplate(storeName, url, {
+        cupom,
+        descadastroUrl,
+        titulo: settings?.aboutHeadline ?? null,
+        texto: settings?.aboutBody ?? null,
+      });
+    } else {
+      template = newsletterMaisPedidasTemplate(storeName, url, {
+        cupom,
+        descadastroUrl,
+        produtos: d.produtos ?? [],
+      });
+    }
+
+    return (await this.dispatch(to, template)) ? 'enviado' : 'falhou';
   }
 }

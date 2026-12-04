@@ -70,6 +70,32 @@ const STEP_DEFINITIONS: EmailFlowStepDefinition[] = [
     trigger: 'Enviado alguns dias depois de o pedido ser marcado como enviado.',
     defaultEnabled: true,
   },
+  {
+    key: 'newsletter_d0',
+    order: 8,
+    name: 'Newsletter — boas-vindas',
+    description:
+      'Dá as boas-vindas a quem se cadastrou na newsletter da home, com o cupom de primeira compra (se configurado na tela Newsletter).',
+    trigger: 'Enviado na hora do cadastro.',
+    defaultEnabled: true,
+  },
+  {
+    key: 'newsletter_d3',
+    order: 9,
+    name: 'Newsletter — quem somos',
+    description: 'Apresenta a marca (texto do Quem somos) e ensina a acertar o tamanho do top.',
+    trigger: 'Enviado 3 dias depois do cadastro.',
+    defaultEnabled: true,
+  },
+  {
+    key: 'newsletter_d7',
+    order: 10,
+    name: 'Newsletter — mais pedidas',
+    description:
+      'Mostra as 3 peças que mais venderam em 30 dias e têm estoque. Quem já comprou com o mesmo e-mail não recebe.',
+    trigger: 'Enviado 7 dias depois do cadastro.',
+    defaultEnabled: true,
+  },
 ];
 
 @Injectable()
