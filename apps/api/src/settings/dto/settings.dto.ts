@@ -155,6 +155,17 @@ export class UpdateSettingsDto {
   @Max(100)
   stockAlertCouponPercent?: number;
 
+  /** Cupom do e-mail de boas-vindas da newsletter. Vazio = sem cupom e sem promessa na home. */
+  @IsOptional()
+  @IsString()
+  welcomeCouponCode?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  welcomeCouponPercent?: number;
+
   @IsOptional()
   @IsString()
   promoBannerText?: string;

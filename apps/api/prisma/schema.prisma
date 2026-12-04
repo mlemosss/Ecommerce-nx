@@ -438,6 +438,11 @@ model StoreSettings {
   // boleto e não pagou, outro para quem nem chegou a montar carrinho.
   stockAlertCouponCode    String?
   stockAlertCouponPercent Int     @default(0)
+
+  // Cupom do e-mail de boas-vindas da newsletter. Vazio = e-mail sem cupom e
+  // home sem promessa de desconto.
+  welcomeCouponCode       String?
+  welcomeCouponPercent    Int     @default(0)
   // Faixa de promoção no topo. Sem texto, não aparece; passada a data, some sozinha.
   promoBannerText        String?
   promoBannerEndsAt      DateTime?
@@ -608,4 +613,21 @@ model AdSpend {
 
   @@unique([dia, canal])
   @@map("ad_spend")
+}
+
+/// Quem deixou o e-mail no formulário da home. `step` é a PRÓXIMA etapa da
+/// sequência ('d3', 'd7' ou 'fim'); `nextSendAt` é quando ela vence.
+model NewsletterSubscriber {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  source           String    @default("home")
+  consentedAt      DateTime
+  step             String    @default("d3")
+  nextSendAt       DateTime?
+  unsubscribedAt   DateTime?
+  unsubscribeToken String    @unique
+  createdAt        DateTime  @default(now())
+
+  @@index([unsubscribedAt, step, nextSendAt])
+  @@map("newsletter_subscribers")
 }
