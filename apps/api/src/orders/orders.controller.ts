@@ -14,6 +14,7 @@ import { Public } from '../auth/public.decorator';
 import { ipDoCliente } from '../common/ip-do-cliente';
 import { LimitePorIp } from '../common/limite-por-ip.guard';
 import { OrdersService } from './orders.service';
+import { respostaPublicaDoPedido } from './resposta-publica';
 import { CreateOrderDto, FindOrdersQueryDto, UpdateOrderStatusDto } from './dto/order.dto';
 
 @Controller('orders')
@@ -42,7 +43,7 @@ export class OrdersController {
   ) {
     // O Asaas exige o IP do comprador no cartão. Atrás da Vercel, o IP real
     // está no x-forwarded-for; req.ip seria o do proxy.
-    return this.ordersService.create(dto, ipDoCliente(req));
+    return this.ordersService.create(dto, ipDoCliente(req)).then(respostaPublicaDoPedido);
   }
 
   @Get()

@@ -38,7 +38,8 @@ function money(value: number): string {
 }
 
 function firstName(fullName: string): string {
-  return fullName.trim().split(/\s+/)[0] || fullName;
+  // Nome vem de formulário público (checkout, carrinho): entra escapado.
+  return escapeHtml(fullName.trim().split(/\s+/)[0] || fullName);
 }
 
 function itemsTable(items: OrderItemLike[]): string {
@@ -47,8 +48,8 @@ function itemsTable(items: OrderItemLike[]): string {
       (item) => `
         <tr>
           <td style="padding:10px 0;border-bottom:1px solid #eee;font-size:14px;color:#111;">
-            ${item.productName}<br/>
-            <span style="color:#777;font-size:12px;">${item.color} / ${item.size} · ${item.quantity}x</span>
+            ${escapeHtml(String(item.productName))}<br/>
+            <span style="color:#777;font-size:12px;">${escapeHtml(String(item.color))} / ${escapeHtml(String(item.size))} · ${Number(item.quantity)}x</span>
           </td>
           <td style="padding:10px 0;border-bottom:1px solid #eee;font-size:14px;color:#111;text-align:right;">
             ${money(item.unitPrice * item.quantity)}
@@ -347,7 +348,7 @@ export function stockAlertWelcomeTemplate(
     data.outras.length > 0
       ? `
     <p style="color:#333;font-size:14px;line-height:1.6;margin-top:24px;">
-      Enquanto isso, estas peças estão disponíveis no <strong>tamanho ${data.size}</strong>:
+      Enquanto isso, estas peças estão disponíveis no <strong>tamanho ${escapeHtml(data.size)}</strong>:
     </p>
     <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-top:12px;">
       ${data.outras
@@ -378,7 +379,7 @@ export function stockAlertWelcomeTemplate(
   const body = `
     <p style="color:#333;font-size:14px;line-height:1.6;">
       Obrigada por passar na loja! Anotamos que você quer
-      <strong>${data.productName}</strong> em ${data.color}, tamanho ${data.size} — assim que
+      <strong>${escapeHtml(data.productName)}</strong> em ${escapeHtml(data.color)}, tamanho ${escapeHtml(data.size)} — assim que
       chegar, você é avisada por aqui.
     </p>
     <p style="color:#333;font-size:14px;line-height:1.6;">
@@ -422,7 +423,7 @@ export function backInStockTemplate(
   const body = `
     <p style="color:#333;font-size:14px;line-height:1.6;">
       A peça que você pediu para avisar voltou:
-      <strong>${data.productName}</strong>, ${data.color}, tamanho ${data.size}.
+      <strong>${escapeHtml(data.productName)}</strong>, ${escapeHtml(data.color)}, tamanho ${escapeHtml(data.size)}.
     </p>
     <p style="margin:24px 0;">
       <a href="${storefrontUrl}/produtos/${data.slug}"
