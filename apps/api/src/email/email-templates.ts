@@ -617,3 +617,189 @@ export function lowRatingAlertTemplate(
     html: layout(storeName, 'Avaliação para conferir', body, storefrontUrl),
   };
 }
+
+export interface CupomDeBoasVindas {
+  code: string;
+  percent: number;
+}
+
+export interface ProdutoDaVitrine {
+  name: string;
+  slug: string;
+  price: number;
+}
+
+const P = 'color:#333;font-size:14px;line-height:1.6;';
+
+function botao(href: string, rotulo: string): string {
+  return `
+    <p style="margin:28px 0;">
+      <a href="${href}"
+         style="display:inline-block;background:#0b0b0d;color:#fff;text-decoration:none;
+                padding:14px 28px;font-size:12px;font-weight:bold;letter-spacing:2px;
+                text-transform:uppercase;">${rotulo}</a>
+    </p>`;
+}
+
+/** Rodapé de todo e-mail da newsletter: o porquê e a saída de um clique. */
+function rodapeDaNewsletter(descadastroUrl: string): string {
+  return `
+    <p style="color:#888;font-size:12px;line-height:1.6;margin-top:24px;">
+      Você recebeu este e-mail porque se cadastrou na newsletter do site.
+      <a href="${escapeHtml(descadastroUrl)}" style="color:#888;text-decoration:underline;">Não quero mais receber</a>
+    </p>`;
+}
+
+/**
+ * Boas-vindas (D0). Sem cupom configurado e válido, o bloco some e o assunto
+ * deixa de falar em desconto: ninguém recebe promessa sem cupom.
+ */
+export function newsletterBoasVindasTemplate(
+  storeName: string,
+  storefrontUrl: string,
+  d: { cupom: CupomDeBoasVindas | null; descadastroUrl: string }
+): EmailTemplate {
+  const cupom = d.cupom
+    ? `
+    <p style="${P}">
+      Que bom ter você aqui. Prometemos um presente, e ele está aqui embaixo:
+      <strong>${Number(d.cupom.percent)}% de desconto</strong> na sua primeira compra.
+    </p>
+    <div style="border:2px dashed #0b0b0d;padding:20px;text-align:center;margin:24px 0;">
+      <p style="margin:0;color:#888;font-size:11px;letter-spacing:2px;text-transform:uppercase;">Seu cupom</p>
+      <p style="margin:8px 0;font-size:24px;font-weight:800;letter-spacing:3px;color:#0b0b0d;">${escapeHtml(d.cupom.code)}</p>
+      <p style="margin:0;color:#555;font-size:12px;">${Number(d.cupom.percent)}% na primeira compra · digite no carrinho</p>
+    </div>`
+    : `<p style="${P}">Que bom ter você aqui. A partir de agora você fica sabendo dos lançamentos antes de todo mundo.</p>`;
+
+  const regra = d.cupom
+    ? `<p style="color:#888;font-size:12px;line-height:1.6;">O cupom vale uma vez por CPF, para quem ainda não comprou na loja.</p>`
+    : '';
+
+  const body = `
+    ${cupom}
+    <p style="${P}">
+      Leggings, tops e shorts feitos para treinar pesado sem ficar transparente no agachamento.
+      As novidades da semana estão na loja.
+    </p>
+    ${botao(`${storefrontUrl}/produtos`, 'Ver as novidades')}
+    ${regra}
+    ${rodapeDaNewsletter(d.descadastroUrl)}`;
+
+  return {
+    subject: d.cupom ? `Seu cupom de ${Number(d.cupom.percent)}% chegou` : 'Bem-vinda à NO EXCUSE',
+    html: layout(storeName, 'Bem-vinda à NO EXCUSE', body, storefrontUrl),
+  };
+}
+
+/**
+ * Quem somos + tamanhos (D3). O texto vem de Configurações > Quem somos, o
+ * mesmo da página da loja; sem ele, o e-mail aponta para a página.
+ */
+export function newsletterQuemSomosTemplate(
+  storeName: string,
+  storefrontUrl: string,
+  d: { cupom: CupomDeBoasVindas | null; descadastroUrl: string; titulo: string | null; texto: string | null }
+): EmailTemplate {
+  const paragrafos = (d.texto ?? '')
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => `<p style="${P}">${escapeHtml(p)}</p>`)
+    .join('');
+
+  const historia =
+    paragrafos ||
+    `<p style="${P}">A nossa história está na página
+      <a href="${storefrontUrl}/quem-somos" style="color:#0b0b0d;">Quem somos</a>.</p>`;
+
+  const linhas = [
+    ['P', '83–88'],
+    ['M', '89–94'],
+    ['G', '95–99'],
+    ['GG', '100–105'],
+  ]
+    .map(
+      ([t, b]) => `
+      <tr>
+        <td style="padding:6px 0;border-bottom:1px solid #eee;font-size:14px;color:#111;">${t}</td>
+        <td style="padding:6px 0;border-bottom:1px solid #eee;font-size:14px;color:#111;text-align:right;">${b}</td>
+      </tr>`
+    )
+    .join('');
+
+  const lembrete = d.cupom
+    ? `<p style="${P}">Seu cupom <strong>${escapeHtml(d.cupom.code)}</strong> continua valendo na primeira compra.</p>`
+    : '';
+
+  const body = `
+    <h2 style="margin:0 0 12px;font-size:18px;color:#111;">${escapeHtml(d.titulo || 'Quem está por trás da NO EXCUSE')}</h2>
+    ${historia}
+    <h2 style="margin:28px 0 12px;font-size:18px;color:#111;">Acerte o tamanho de primeira</h2>
+    <p style="${P}">Tops vão do P ao GG. Meça o busto na parte mais cheia:</p>
+    <table role="presentation" style="width:100%;border-collapse:collapse;margin-top:8px;">
+      <tr>
+        <th style="text-align:left;font-size:12px;color:#888;padding-bottom:6px;">Tamanho</th>
+        <th style="text-align:right;font-size:12px;color:#888;padding-bottom:6px;">Busto (cm)</th>
+      </tr>
+      ${linhas}
+    </table>
+    <p style="${P}margin-top:16px;">
+      Leggings e shorts vão do PP ao GG. A tabela de cada um está na página da peça, junto da foto.
+    </p>
+    ${botao(`${storefrontUrl}/produtos`, 'Escolher minha peça')}
+    ${lembrete}
+    ${rodapeDaNewsletter(d.descadastroUrl)}`;
+
+  return {
+    subject: 'Quem está por trás da NO EXCUSE',
+    html: layout(storeName, 'Prazer!', body, storefrontUrl),
+  };
+}
+
+/**
+ * As mais pedidas (D7). Só vai para quem ainda não comprou — quem decide isso
+ * é o serviço da newsletter. Sem fotos: as imagens dos produtos são dataURL no
+ * banco e não abrem em cliente de e-mail.
+ */
+export function newsletterMaisPedidasTemplate(
+  storeName: string,
+  storefrontUrl: string,
+  d: { cupom: CupomDeBoasVindas | null; descadastroUrl: string; produtos: ProdutoDaVitrine[] }
+): EmailTemplate {
+  const vitrine =
+    d.produtos.length > 0
+      ? `
+    <p style="${P}">
+      Ainda escolhendo? Estas são as que mais saíram nos últimos 30 dias, e todas têm tamanho em estoque agora.
+    </p>
+    <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-top:12px;">
+      ${d.produtos
+        .map(
+          (p) => `
+      <tr>
+        <td style="padding:10px 0;border-bottom:1px solid #eee;">
+          <a href="${storefrontUrl}/produtos/${encodeURIComponent(p.slug)}" style="color:#0b0b0d;text-decoration:none;font-size:14px;font-weight:600;">${escapeHtml(p.name)}</a>
+          <span style="color:#888;font-size:14px;"> — ${money(p.price)}</span>
+        </td>
+      </tr>`
+        )
+        .join('')}
+    </table>`
+      : `<p style="${P}">Ainda escolhendo? As novidades estão todas na loja.</p>`;
+
+  const lembrete = d.cupom
+    ? `<p style="${P}margin-top:20px;">Seu cupom <strong>${escapeHtml(d.cupom.code)}</strong> dá ${Number(d.cupom.percent)}% na primeira compra.</p>`
+    : '';
+
+  const body = `
+    ${vitrine}
+    ${lembrete}
+    ${botao(`${storefrontUrl}/produtos`, 'Ver todas')}
+    ${rodapeDaNewsletter(d.descadastroUrl)}`;
+
+  return {
+    subject: 'As peças que mais saem na NO EXCUSE',
+    html: layout(storeName, 'As mais pedidas', body, storefrontUrl),
+  };
+}
