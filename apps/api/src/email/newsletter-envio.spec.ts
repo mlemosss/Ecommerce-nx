@@ -39,6 +39,18 @@ describe('EmailService.sendNewsletter', () => {
     expect(corpo.html).toContain('https://www.noexcusenx.com.br/descadastro?t=tk%201');
   });
 
+  it('leva List-Unsubscribe de um clique apontando para a API com o token', async () => {
+    process.env.API_PUBLIC_URL = 'https://noexcuse-api.vercel.app/api/';
+    const t = montar();
+    await t.service.sendNewsletter('d3', 'a@b.com', { token: 'tk 1', cupom: null });
+    const corpo = JSON.parse((t.fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body);
+    expect(corpo.headers).toEqual({
+      'List-Unsubscribe': '<https://noexcuse-api.vercel.app/api/newsletter/descadastro/um-clique?t=tk%201>',
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    });
+    delete process.env.API_PUBLIC_URL;
+  });
+
   it('D3 usa o texto do Quem somos das Configurações', async () => {
     const t = montar();
     await t.service.sendNewsletter('d3', 'a@b.com', { token: 'tk', cupom: null });

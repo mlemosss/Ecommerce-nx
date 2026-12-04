@@ -29,6 +29,8 @@ const RESEND_URL = 'https://api.resend.com/emails';
 const SETTINGS_ID = 'singleton';
 /** Domínio canônico da loja — o mesmo que o storefront declara na tag `canonical`. */
 const CANONICAL_STOREFRONT_URL = 'https://www.noexcusenx.com.br';
+/** Raiz pública da API, a mesma que o Meta usa. O varredor roda sem requisição. */
+const API_PUBLICA_PADRAO = 'https://noexcuse-api.vercel.app/api';
 
 export type EtapaDaNewsletter = 'd0' | 'd3' | 'd7';
 export type ResultadoDoEnvio = 'enviado' | 'desligado' | 'falhou';
@@ -91,7 +93,7 @@ export class EmailService {
   private async dispatch(
     to: string,
     template: EmailTemplate,
-    options: { copiaOculta?: string[] } = {}
+    options: { copiaOculta?: string[]; cabecalhos?: Record<string, string> } = {}
   ): Promise<boolean> {
     const apiKey = process.env.RESEND_API_KEY;
     if (!apiKey) {
@@ -116,6 +118,7 @@ export class EmailService {
           ...(options.copiaOculta?.length ? { bcc: options.copiaOculta } : {}),
           subject: template.subject,
           html: template.html,
+          ...(options.cabecalhos ? { headers: options.cabecalhos } : {}),
         }),
       });
       if (!res.ok) {
@@ -378,6 +381,14 @@ export class EmailService {
       });
     }
 
-    return (await this.dispatch(to, template)) ? 'enviado' : 'falhou';
+    // Gmail e Yahoo esperam descadastro de um clique em e-mail de marketing.
+    // O POST vai direto para a API (a página da loja não recebe POST).
+    const api = (process.env.API_PUBLIC_URL || API_PUBLICA_PADRAO).replace(/\/+$/, '');
+    const cabecalhos = {
+      'List-Unsubscribe': `<${api}/newsletter/descadastro/um-clique?t=${encodeURIComponent(d.token)}>`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    };
+
+    return (await this.dispatch(to, template, { cabecalhos })) ? 'enviado' : 'falhou';
   }
 }
