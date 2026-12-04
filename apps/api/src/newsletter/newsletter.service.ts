@@ -10,7 +10,28 @@ export const DIA_MS = 24 * 60 * 60 * 1000;
 
 /** Os mesmos status que contam como dinheiro recebido no resto da API. */
 const STATUS_PAGOS = ['pago', 'enviado'];
-const LOTE = 100;
+/**
+ * Lote pequeno e espaçado: o varredor roda numa função serverless com tempo
+ * contado, e o Resend tem limite de requisições por segundo para o time
+ * inteiro — o mesmo limite do "pagamento aprovado", que não tem segunda
+ * tentativa. 40 envios com meio segundo entre eles cabem folgados numa rodada.
+ */
+const LOTE = 40;
+const PAUSA_ENTRE_ENVIOS_MS = 500;
+
+type Etapa = 'd0' | 'd3' | 'd7';
+
+/** O que o varredor precisa de uma inscrita para mandar a etapa dela. */
+interface InscritaDevida {
+  id: string;
+  email: string;
+  unsubscribeToken: string;
+  step: string;
+  nextSendAt: Date | null;
+  createdAt?: Date;
+}
+
+type Desfecho = 'enviado' | 'pulado' | 'falhou' | 'ocupada';
 
 function novoToken(): string {
   return randomBytes(24).toString('base64url');
@@ -28,7 +49,13 @@ export interface InscritaNoPainel {
 
 export interface PainelDaNewsletter {
   inscritas: InscritaNoPainel[];
-  cupom: { code: string | null; percent: number; valido: boolean };
+  /** `motivo`: por que o cupom não vale, em frase para a tela do admin. */
+  cupom: { code: string | null; percent: number; valido: boolean; motivo: string | null };
+}
+
+export interface AvaliacaoDoCupom {
+  cupom: CupomDeBoasVindas | null;
+  motivo: string | null;
 }
 
 @Injectable()
@@ -41,28 +68,65 @@ export class NewsletterService {
     private readonly email: EmailService
   ) {}
 
+  /** Pausa entre envios. Propriedade para os testes trocarem e não dormirem. */
+  esperar: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
   /**
-   * O cupom só existe para a newsletter se existir em Cupons, ativo e dentro
-   * das datas. Prometer um código que dá "cupom inválido" no carrinho é pior
-   * do que não prometer nada.
+   * O cupom só existe para a newsletter se o de Cupons der exatamente o que os
+   * e-mails prometem: ativo, dentro das datas, de porcentagem com o mesmo
+   * percentual daqui, com usos sobrando e marcado "só primeira compra" (o D0
+   * diz que vale uma vez por CPF, para quem ainda não comprou). Prometer um
+   * desconto que o carrinho não dá é pior do que não prometer nada.
    */
   async cupomDeBoasVindas(agora = new Date()): Promise<CupomDeBoasVindas | null> {
+    return (await this.avaliarCupomDeBoasVindas(agora)).cupom;
+  }
+
+  /** O mesmo, dizendo por que o cupom não vale — para a tela do admin. */
+  async avaliarCupomDeBoasVindas(agora = new Date()): Promise<AvaliacaoDoCupom> {
     const s = await this.prisma.storeSettings.findUnique({
       where: { id: SETTINGS_ID },
       select: { welcomeCouponCode: true, welcomeCouponPercent: true },
     });
     const code = s?.welcomeCouponCode?.trim().toUpperCase();
     const percent = s?.welcomeCouponPercent ?? 0;
-    if (!code || percent <= 0) return null;
+    const sem = (motivo: string | null): AvaliacaoDoCupom => ({ cupom: null, motivo });
+    if (!code) return sem(null);
+    if (percent <= 0) return sem('Informe o percentual do cupom.');
 
     const cupom = await this.prisma.coupon.findUnique({
       where: { code },
-      select: { active: true, startsAt: true, expiresAt: true },
+      select: {
+        active: true,
+        startsAt: true,
+        expiresAt: true,
+        discountType: true,
+        discountValue: true,
+        usageLimit: true,
+        usageCount: true,
+        firstPurchaseOnly: true,
+      },
     });
-    if (!cupom || !cupom.active) return null;
-    if (cupom.startsAt && cupom.startsAt > agora) return null;
-    if (cupom.expiresAt && cupom.expiresAt <= agora) return null;
-    return { code, percent };
+    if (!cupom) return sem(`${code} não existe em Cupons.`);
+    if (!cupom.active) return sem(`${code} está inativo em Cupons.`);
+    if ((cupom.startsAt && cupom.startsAt > agora) || (cupom.expiresAt && cupom.expiresAt <= agora)) {
+      return sem(`${code} está fora das datas de validade em Cupons.`);
+    }
+    if (cupom.discountType !== 'percentage') {
+      return sem(`${code} não é de porcentagem em Cupons, e os e-mails prometem ${percent}%.`);
+    }
+    if (cupom.discountValue !== percent) {
+      return sem(`${code} dá ${cupom.discountValue}% em Cupons, mas aqui está ${percent}%. Deixe os dois iguais.`);
+    }
+    if (cupom.usageLimit !== null && cupom.usageCount >= cupom.usageLimit) {
+      return sem(`${code} atingiu o limite de usos em Cupons.`);
+    }
+    if (!cupom.firstPurchaseOnly) {
+      return sem(
+        `${code} não está marcado como "só primeira compra" em Cupons, e o e-mail promete que vale uma vez por CPF, para quem ainda não comprou.`
+      );
+    }
+    return { cupom: { code, percent }, motivo: null };
   }
 
   /**
@@ -84,15 +148,17 @@ export class NewsletterService {
       return { ok: true };
     }
 
-    let criada: { email: string; unsubscribeToken: string };
+    let criada: InscritaDevida;
     try {
+      // Nasce na etapa D0, vencida agora: se o envio abaixo falhar, o varredor
+      // tenta de novo na próxima rodada. Só passa para o D3 depois do D0.
       criada = await this.prisma.newsletterSubscriber.create({
         data: {
           email,
           source,
           consentedAt: agora,
-          step: 'd3',
-          nextSendAt: new Date(agora.getTime() + 3 * DIA_MS),
+          step: 'd0',
+          nextSendAt: agora,
           unsubscribeToken: novoToken(),
         },
       });
@@ -106,9 +172,9 @@ export class NewsletterService {
     // loja aberta. Falha de e-mail não pode parecer falha de cadastro.
     try {
       const cupom = await this.cupomDeBoasVindas(agora);
-      await this.email.sendNewsletter('d0', criada.email, { token: criada.unsubscribeToken, cupom });
+      await this.processar(criada, agora, { cupom, vitrine: async () => [] });
     } catch (erro) {
-      this.logger.error(`Boas-vindas da newsletter falhou para ${criada.email}: ${erro}`);
+      this.logger.error(`Boas-vindas da newsletter falhou para a inscrita ${criada.id}: ${erro}`);
     }
     return { ok: true };
   }
@@ -127,14 +193,31 @@ export class NewsletterService {
   }
 
   /**
-   * D3 e D7, no varredor de 30 em 30 minutos. Cada inscrita é independente:
-   * se o envio de uma falha, a etapa dela fica como está e volta na próxima
-   * rodada; as outras seguem.
+   * "Saiu sem querer? Voltar para a lista", na página de descadastro. Pelo
+   * token, e não pelo e-mail: só quem tem o link do próprio e-mail desfaz a
+   * própria saída. Não recomeça a sequência nem manda nada.
+   */
+  async voltarPorToken(token: string, agora = new Date()): Promise<{ ok: true }> {
+    const inscrita = await this.prisma.newsletterSubscriber.findUnique({ where: { unsubscribeToken: token } });
+    if (!inscrita) throw new NotFoundException('Link não encontrado');
+    if (inscrita.unsubscribedAt) {
+      await this.prisma.newsletterSubscriber.update({
+        where: { id: inscrita.id },
+        data: { unsubscribedAt: null, consentedAt: agora },
+      });
+    }
+    return { ok: true };
+  }
+
+  /**
+   * D0 que falhou no cadastro, D3 e D7, no varredor de 30 em 30 minutos. Cada
+   * inscrita é independente: se o envio de uma falha, a etapa dela volta a
+   * ser como estava e é tentada na próxima rodada; as outras seguem.
    */
   async runScheduled(agora = new Date()): Promise<{ enviados: number; pulados: number; falhas: number }> {
     const resultado = { enviados: 0, pulados: 0, falhas: 0 };
     const devidas = await this.prisma.newsletterSubscriber.findMany({
-      where: { unsubscribedAt: null, step: { in: ['d3', 'd7'] }, nextSendAt: { lte: agora } },
+      where: { unsubscribedAt: null, step: { in: ['d0', 'd3', 'd7'] }, nextSendAt: { lte: agora } },
       orderBy: { nextSendAt: 'asc' },
       take: LOTE,
     });
@@ -142,23 +225,57 @@ export class NewsletterService {
 
     const cupom = await this.cupomDeBoasVindas(agora);
     let vitrine: ProdutoDaVitrine[] | null = null;
+    const contexto = {
+      cupom,
+      vitrine: async () => (vitrine ??= await this.maisVendidas(agora)),
+    };
 
+    let tentouAntes = false;
     for (const inscrita of devidas) {
-      try {
-        if (inscrita.step === 'd3') {
-          const r = await this.email.sendNewsletter('d3', inscrita.email, { token: inscrita.unsubscribeToken, cupom });
-          if (r === 'falhou') {
-            resultado.falhas++;
-            continue;
-          }
-          await this.prisma.newsletterSubscriber.update({
-            where: { id: inscrita.id },
-            data: { step: 'd7', nextSendAt: new Date(agora.getTime() + 4 * DIA_MS) },
-          });
-          resultado[r === 'enviado' ? 'enviados' : 'pulados']++;
-          continue;
-        }
+      // Espaça só entre chamadas ao Resend; pulos não gastam o limite.
+      if (tentouAntes) await this.esperar(PAUSA_ENTRE_ENVIOS_MS);
+      const desfecho = await this.processar(inscrita, agora, contexto);
+      tentouAntes = desfecho === 'enviado' || desfecho === 'falhou';
+      if (desfecho === 'enviado') resultado.enviados++;
+      else if (desfecho === 'pulado') resultado.pulados++;
+      else if (desfecho === 'falhou') resultado.falhas++;
+    }
+    return resultado;
+  }
 
+  /** Para onde a inscrita vai depois desta etapa (enviada ou pulada). */
+  private proximaEtapa(inscrita: InscritaDevida, agora: Date): { step: string; nextSendAt: Date | null } {
+    if (inscrita.step === 'd0') {
+      // 3 dias depois do cadastro, como sempre; mas, se o D0 atrasou dias, o
+      // D3 não chega colado nele.
+      const base = (inscrita.createdAt ?? agora).getTime();
+      return { step: 'd3', nextSendAt: new Date(Math.max(base + 3 * DIA_MS, agora.getTime() + DIA_MS)) };
+    }
+    if (inscrita.step === 'd3') return { step: 'd7', nextSendAt: new Date(agora.getTime() + 4 * DIA_MS) };
+    return { step: 'fim', nextSendAt: null };
+  }
+
+  /**
+   * Uma etapa de uma inscrita. Primeiro reserva: avança a etapa só se ela
+   * ainda estiver como foi lida — duas rodadas sobrepostas (cron duplicado,
+   * rodada manual) não mandam o mesmo e-mail duas vezes. Se o envio falhar,
+   * devolve a etapa como estava, para a próxima rodada tentar de novo.
+   */
+  private async processar(
+    inscrita: InscritaDevida,
+    agora: Date,
+    contexto: { cupom: CupomDeBoasVindas | null; vitrine: () => Promise<ProdutoDaVitrine[]> }
+  ): Promise<Desfecho> {
+    const etapa = inscrita.step as Etapa;
+    const reserva = await this.prisma.newsletterSubscriber.updateMany({
+      where: { id: inscrita.id, step: etapa, nextSendAt: inscrita.nextSendAt, unsubscribedAt: null },
+      data: this.proximaEtapa(inscrita, agora),
+    });
+    if (reserva.count !== 1) return 'ocupada';
+
+    try {
+      let r: 'enviado' | 'desligado' | 'falhou' | 'comprou';
+      if (etapa === 'd7') {
         // D7: quem já comprou não precisa de "ainda escolhendo?".
         const pedidosPagos = await this.prisma.order.count({
           where: {
@@ -166,30 +283,37 @@ export class NewsletterService {
             status: { in: STATUS_PAGOS },
           },
         });
-        let r: 'enviado' | 'desligado' | 'falhou' | 'comprou' = 'comprou';
-        if (pedidosPagos === 0) {
-          vitrine ??= await this.maisVendidas(agora);
-          r = await this.email.sendNewsletter('d7', inscrita.email, {
-            token: inscrita.unsubscribeToken,
-            cupom,
-            produtos: vitrine,
-          });
-        }
-        if (r === 'falhou') {
-          resultado.falhas++;
-          continue;
-        }
-        await this.prisma.newsletterSubscriber.update({
-          where: { id: inscrita.id },
-          data: { step: 'fim', nextSendAt: null },
+        r =
+          pedidosPagos > 0
+            ? 'comprou'
+            : await this.email.sendNewsletter('d7', inscrita.email, {
+                token: inscrita.unsubscribeToken,
+                cupom: contexto.cupom,
+                produtos: await contexto.vitrine(),
+              });
+      } else {
+        r = await this.email.sendNewsletter(etapa, inscrita.email, {
+          token: inscrita.unsubscribeToken,
+          cupom: contexto.cupom,
         });
-        resultado[r === 'enviado' ? 'enviados' : 'pulados']++;
-      } catch (erro) {
-        resultado.falhas++;
-        this.logger.error(`Newsletter ${inscrita.step} falhou para ${inscrita.email}: ${erro}`);
       }
+      if (r === 'falhou') {
+        this.logger.error(`Newsletter ${etapa} não saiu para a inscrita ${inscrita.id}; fica para a próxima rodada.`);
+        await this.devolver(inscrita);
+        return 'falhou';
+      }
+      return r === 'enviado' ? 'enviado' : 'pulado';
+    } catch (erro) {
+      this.logger.error(`Newsletter ${etapa} falhou para a inscrita ${inscrita.id}: ${erro}`);
+      await this.devolver(inscrita);
+      return 'falhou';
     }
-    return resultado;
+  }
+
+  private async devolver(inscrita: InscritaDevida): Promise<void> {
+    await this.prisma.newsletterSubscriber
+      .update({ where: { id: inscrita.id }, data: { step: inscrita.step, nextSendAt: inscrita.nextSendAt } })
+      .catch((erro) => this.logger.error(`Não consegui devolver a etapa da inscrita ${inscrita.id}: ${erro}`));
   }
 
   /** As 3 mais vendidas em 30 dias que têm alguma variação em estoque. */
@@ -237,14 +361,15 @@ export class NewsletterService {
       where: { id: SETTINGS_ID },
       select: { welcomeCouponCode: true, welcomeCouponPercent: true },
     });
-    const valido = (await this.cupomDeBoasVindas(agora)) !== null;
+    const avaliacao = await this.avaliarCupomDeBoasVindas(agora);
 
     return {
       inscritas: inscritas.map((i) => ({ ...i, jaComprou: comprou.has(i.email.toLowerCase()) })),
       cupom: {
         code: s?.welcomeCouponCode?.trim().toUpperCase() || null,
         percent: s?.welcomeCouponPercent ?? 0,
-        valido,
+        valido: avaliacao.cupom !== null,
+        motivo: avaliacao.motivo,
       },
     };
   }

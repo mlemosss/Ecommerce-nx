@@ -17,7 +17,8 @@ interface Inscrita {
 
 interface Painel {
   inscritas: Inscrita[];
-  cupom: { code: string | null; percent: number; valido: boolean };
+  /** `motivo`: por que o cupom não vale (vem pronto da API). */
+  cupom: { code: string | null; percent: number; valido: boolean; motivo: string | null };
 }
 
 interface EtapaDoFluxo {
@@ -166,12 +167,13 @@ export default function NewsletterPage() {
               {painel.cupom.code && (
                 <p className={`text-xs ${painel.cupom.valido ? 'text-emerald-700' : 'text-red-600'}`}>
                   {painel.cupom.valido
-                    ? `${painel.cupom.code} existe e está ativo em Cupons.`
-                    : `${painel.cupom.code} não existe, está inativo ou fora da data em Cupons. Os e-mails saem sem cupom e a home não promete desconto até você criar.`}
+                    ? `${painel.cupom.code} confere com Cupons: ativo, ${painel.cupom.percent}%, só primeira compra e com usos sobrando.`
+                    : `${painel.cupom.motivo ?? `${painel.cupom.code} não vale em Cupons.`} Os e-mails saem sem cupom e a home não promete desconto até você corrigir.`}
                 </p>
               )}
               <p className="text-xs text-black/50">
-                Crie o cupom em Cupons com &quot;só primeira compra&quot; (trava por CPF). O mesmo código vai para todas,
+                Crie o cupom em Cupons de porcentagem, com o mesmo percentual daqui e &quot;só primeira compra&quot;
+                (trava por CPF). O mesmo código vai para todas,
                 então ele não vence por pessoa.
               </p>
               <button type="button" onClick={salvarCupom} disabled={salvando} className="btn-primary w-full">

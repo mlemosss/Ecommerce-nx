@@ -29,7 +29,12 @@ describe('painel da newsletter', () => {
     const p = await t.service.painel();
     expect(p.inscritas.find((i) => i.email === 'cia@exemplo.com')?.jaComprou).toBe(true);
     expect(p.inscritas.find((i) => i.email === 'ana@exemplo.com')?.jaComprou).toBe(false);
-    expect(p.cupom).toEqual({ code: 'BEMVINDA10', percent: 10, valido: false });
+    expect(p.cupom).toEqual({
+      code: 'BEMVINDA10',
+      percent: 10,
+      valido: false,
+      motivo: expect.stringMatching(/BEMVINDA10 não existe em Cupons/),
+    });
   });
 
   it('CSV só com ativas', async () => {
