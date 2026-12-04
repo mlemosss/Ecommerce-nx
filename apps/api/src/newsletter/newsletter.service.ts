@@ -2,10 +2,14 @@ import { forwardRef, Inject, Injectable, Logger, NotFoundException } from '@nest
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
-import { CupomDeBoasVindas } from '../email/email-templates';
+import { CupomDeBoasVindas, ProdutoDaVitrine } from '../email/email-templates';
 
 const SETTINGS_ID = 'singleton';
 export const DIA_MS = 24 * 60 * 60 * 1000;
+
+/** Os mesmos status que contam como dinheiro recebido no resto da API. */
+const STATUS_PAGOS = ['pago', 'enviado'];
+const LOTE = 100;
 
 function novoToken(): string {
   return randomBytes(24).toString('base64url');
@@ -104,5 +108,95 @@ export class NewsletterService {
       });
     }
     return { email: inscrita.email };
+  }
+
+  /**
+   * D3 e D7, no varredor de 30 em 30 minutos. Cada inscrita é independente:
+   * se o envio de uma falha, a etapa dela fica como está e volta na próxima
+   * rodada; as outras seguem.
+   */
+  async runScheduled(agora = new Date()): Promise<{ enviados: number; pulados: number; falhas: number }> {
+    const resultado = { enviados: 0, pulados: 0, falhas: 0 };
+    const devidas = await this.prisma.newsletterSubscriber.findMany({
+      where: { unsubscribedAt: null, step: { in: ['d3', 'd7'] }, nextSendAt: { lte: agora } },
+      orderBy: { nextSendAt: 'asc' },
+      take: LOTE,
+    });
+    if (devidas.length === 0) return resultado;
+
+    const cupom = await this.cupomDeBoasVindas(agora);
+    let vitrine: ProdutoDaVitrine[] | null = null;
+
+    for (const inscrita of devidas) {
+      try {
+        if (inscrita.step === 'd3') {
+          const r = await this.email.sendNewsletter('d3', inscrita.email, { token: inscrita.unsubscribeToken, cupom });
+          if (r === 'falhou') {
+            resultado.falhas++;
+            continue;
+          }
+          await this.prisma.newsletterSubscriber.update({
+            where: { id: inscrita.id },
+            data: { step: 'd7', nextSendAt: new Date(agora.getTime() + 4 * DIA_MS) },
+          });
+          resultado[r === 'enviado' ? 'enviados' : 'pulados']++;
+          continue;
+        }
+
+        // D7: quem já comprou não precisa de "ainda escolhendo?".
+        const pedidosPagos = await this.prisma.order.count({
+          where: {
+            customerEmail: { equals: inscrita.email, mode: 'insensitive' },
+            status: { in: STATUS_PAGOS },
+          },
+        });
+        let r: 'enviado' | 'desligado' | 'falhou' | 'comprou' = 'comprou';
+        if (pedidosPagos === 0) {
+          vitrine ??= await this.maisVendidas(agora);
+          r = await this.email.sendNewsletter('d7', inscrita.email, {
+            token: inscrita.unsubscribeToken,
+            cupom,
+            produtos: vitrine,
+          });
+        }
+        if (r === 'falhou') {
+          resultado.falhas++;
+          continue;
+        }
+        await this.prisma.newsletterSubscriber.update({
+          where: { id: inscrita.id },
+          data: { step: 'fim', nextSendAt: null },
+        });
+        resultado[r === 'enviado' ? 'enviados' : 'pulados']++;
+      } catch (erro) {
+        resultado.falhas++;
+        this.logger.error(`Newsletter ${inscrita.step} falhou para ${inscrita.email}: ${erro}`);
+      }
+    }
+    return resultado;
+  }
+
+  /** As 3 mais vendidas em 30 dias que têm alguma variação em estoque. */
+  private async maisVendidas(agora: Date): Promise<ProdutoDaVitrine[]> {
+    const grupos = await this.prisma.orderItem.groupBy({
+      by: ['productId'],
+      where: { order: { status: { in: STATUS_PAGOS }, createdAt: { gte: new Date(agora.getTime() - 30 * DIA_MS) } } },
+      _sum: { quantity: true },
+      orderBy: { _sum: { quantity: 'desc' } },
+      take: 20,
+    });
+    const ids = grupos.map((g) => g.productId);
+    if (ids.length === 0) return [];
+
+    const produtos = await this.prisma.product.findMany({
+      where: { id: { in: ids }, active: true, variants: { some: { stock: { gt: 0 } } } },
+      select: { id: true, name: true, slug: true, price: true },
+    });
+    const porId = new Map(produtos.map((p) => [p.id, p]));
+    return ids
+      .map((id) => porId.get(id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p))
+      .slice(0, 3)
+      .map(({ name, slug, price }) => ({ name, slug, price }));
   }
 }

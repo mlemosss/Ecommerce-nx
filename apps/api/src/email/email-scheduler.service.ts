@@ -2,6 +2,7 @@ import { forwardRef, Inject, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from './email.service';
 import { EtiquetaService } from '../shipping/etiqueta.service';
+import { NewsletterService } from '../newsletter/newsletter.service';
 import { StockAlertsService } from '../stock-alerts/stock-alerts.service';
 import { isReviewRequestDue } from './review-eligibility';
 
@@ -20,7 +21,11 @@ export class EmailSchedulerService {
     // Circular de propósito: a etiqueta manda e-mail, e o varredor de e-mails
     // é quem pergunta à transportadora se o pacote já foi postado.
     @Inject(forwardRef(() => EtiquetaService))
-    private readonly etiqueta: EtiquetaService
+    private readonly etiqueta: EtiquetaService,
+    // Circular como os outros: a newsletter manda e-mail, e é o varredor de
+    // e-mails que dispara as etapas D3 e D7.
+    @Inject(forwardRef(() => NewsletterService))
+    private readonly newsletter: NewsletterService
   ) {}
 
   async runScheduled() {
@@ -88,15 +93,21 @@ export class EmailSchedulerService {
       return { notified: 0 };
     });
 
+    const newsletter = await this.newsletter.runScheduled(now).catch((err) => {
+      this.logger.error(`Falha ao processar a newsletter: ${err}`);
+      return { enviados: 0, pulados: 0, falhas: 0 };
+    });
+
     this.logger.log(
       `E-mails agendados processados: ${ordersForReview.length} pedidos de avaliação, ` +
-        `${abandonedCarts.length} lembretes de carrinho, ${notified} avisos de reposição.`
+        `${abandonedCarts.length} lembretes de carrinho, ${notified} avisos de reposição, ${newsletter.enviados} e-mails de newsletter.`
     );
 
     return {
       reviewRequestsSent: ordersForReview.length,
       abandonedCartRemindersSent: abandonedCarts.length,
       backInStockNotified: notified,
+      newsletterSent: newsletter.enviados,
     };
   }
 }
