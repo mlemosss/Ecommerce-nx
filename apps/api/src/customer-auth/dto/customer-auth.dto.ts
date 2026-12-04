@@ -84,3 +84,8 @@ export class UpdateProfileDto {
   @IsString()
   state?: string;
 }
+
+export class ForgotPasswordDto {
+  @IsEmail({}, { message: 'Informe um e-mail válido.' })
+  email!: string;
+}

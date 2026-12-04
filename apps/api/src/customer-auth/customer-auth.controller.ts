@@ -8,6 +8,7 @@ import {
   RegisterCustomerDto,
   LoginCustomerDto,
   SetPasswordDto,
+  ForgotPasswordDto,
   ToggleFavoriteDto,
   UpdateProfileDto,
 } from './dto/customer-auth.dto';
@@ -59,6 +60,20 @@ export class CustomerAuthController {
   @Post('set-password')
   setPassword(@Body() dto: SetPasswordDto) {
     return this.customerAuthService.setPassword(dto);
+  }
+
+  /** Manda e-mail, então o limite é o dos formulários que disparam e-mail. */
+  @Public()
+  @UseGuards(
+    LimitePorIp({
+      max: 5,
+      janelaMs: 15 * 60 * 1000,
+      mensagem: 'Muitos pedidos de nova senha. Tente novamente em {minutos} minuto(s).',
+    })
+  )
+  @Post('forgot-password')
+  forgotPassword(@Body() dto: ForgotPasswordDto) {
+    return this.customerAuthService.forgotPassword(dto);
   }
 
   @CustomerAccessible()

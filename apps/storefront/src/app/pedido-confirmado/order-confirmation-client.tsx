@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { formatPrice } from '../../lib/format';
 import { PurchaseEvent } from '../../components/purchase-event';
 import { PixPayment } from '../../components/pix-payment';
+import { linkDePagamentoSeguro } from '../../lib/link-de-pagamento';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3333/api';
 
@@ -20,7 +21,8 @@ export function OrderConfirmationClient({
   const orderNumber = searchParams.get('pedido');
   const totalParam = searchParams.get('total');
   const total = totalParam ? Number(totalParam) : null;
-  const paymentUrl = searchParams.get('pagamento');
+  // Só fatura do Asaas vira botão: a URL desta tela qualquer um pode montar.
+  const paymentUrl = linkDePagamentoSeguro(searchParams.get('pagamento'));
   const warning = searchParams.get('aviso');
   const orderId = searchParams.get('id');
   const pagoNaHora = searchParams.get('pago') === '1';

@@ -57,6 +57,12 @@ function LoginPage() {
 
           {error && <p className="text-sm text-red-600">{error}</p>}
 
+          <p className="text-right text-xs">
+            <Link href="/conta/esqueci-senha" className="text-ink/60 underline underline-offset-4">
+              Esqueci minha senha
+            </Link>
+          </p>
+
           <button type="submit" disabled={submitting} className="btn-primary w-full">
             {submitting ? 'Entrando...' : 'Entrar'}
           </button>

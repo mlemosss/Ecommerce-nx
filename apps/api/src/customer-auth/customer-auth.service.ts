@@ -69,12 +69,34 @@ export class CustomerAuthService {
       };
     }
 
-    const passwordHash = await bcrypt.hash(dto.password, 10);
+    // E-mail novo também passa pela confirmação. Antes a conta nascia com senha
+    // na hora, e as compras futuras com esse e-mail eram ligadas a ela: quem se
+    // cadastrasse primeiro com o e-mail de outra pessoa via os pedidos dela
+    // (endereço, CPF, Pix). A senha só passa a valer pelo link que chega na
+    // caixa da dona do e-mail.
     const customer = await this.prisma.customer.create({
-      data: { name: dto.name, email: dto.email, passwordHash, phone: dto.phone },
+      data: { name: dto.name, email: dto.email, phone: dto.phone },
     });
+    await this.sendPasswordSetupLink(customer.id, customer.email, customer.name);
 
-    return { token: this.sign(customer), customer: safeCustomer(customer) };
+    return {
+      pendingEmailConfirmation: true,
+      message: 'Enviamos um link para o seu e-mail. Abra-o para confirmar e criar sua senha.',
+    };
+  }
+
+  /**
+   * "Esqueci a senha". Mesma resposta exista ou não a conta: a tela não pode
+   * servir para descobrir quem é cliente da loja.
+   */
+  async forgotPassword(dto: { email: string }) {
+    const customer = await this.prisma.customer.findUnique({ where: { email: dto.email } });
+    if (customer?.email) {
+      await this.sendPasswordSetupLink(customer.id, customer.email, customer.name);
+    }
+    return {
+      message: 'Se existir uma conta com esse e-mail, você vai receber um link para criar uma nova senha.',
+    };
   }
 
   /** Gera o token de uso único e manda o link por e-mail. */

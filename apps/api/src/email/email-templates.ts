@@ -92,14 +92,14 @@ export function passwordSetupTemplate(
   )}`;
 
   return {
-    subject: `Conclua seu cadastro na ${storeName}`,
+    subject: `Crie sua senha na ${storeName}`,
     html: layout(
       storeName,
       `Oi, ${firstName(data.name)}!`,
       `
       <p style="margin:0 0 16px;font-size:14px;color:#444;line-height:1.6;">
-        Você já tem pedidos com esse e-mail, então a conta já existe. Para criar sua senha e
-        acessar seus pedidos, clique no botão abaixo.
+        Recebemos um pedido para criar a senha da sua conta com este e-mail (cadastro novo ou
+        "esqueci a senha"). Para criar a senha e acessar seus pedidos, clique no botão abaixo.
       </p>
       <p style="margin:0 0 24px;font-size:14px;color:#444;line-height:1.6;">
         O link vale por <strong>1 hora</strong> e só pode ser usado uma vez.
