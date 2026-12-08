@@ -8,6 +8,7 @@ import { VendaRapidaCard } from '../../components/venda-rapida-card';
 import { mesclar, statusDeVenda } from '../../lib/vendas-rapidas';
 import { linkDeWhatsApp } from '../../lib/whatsapp';
 import type { Order, OrderStatus, Sale } from '../../lib/types';
+import { acoesDoPedido } from '../../lib/acoes-do-pedido';
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   aguardando_pagamento: 'Aguardando pagamento',
@@ -36,6 +37,13 @@ const FILTERS: { value: OrderStatus | 'todos'; label: string }[] = [
   { value: 'enviado', label: 'Enviados' },
   { value: 'cancelado', label: 'Cancelados' },
 ];
+
+const CORES_DA_ACAO: Record<OrderStatus, string> = {
+  pago: 'bg-green-100 text-green-700',
+  enviado: 'bg-blue-100 text-blue-700',
+  cancelado: 'bg-red-50 text-red-600',
+  aguardando_pagamento: 'bg-black/5 text-black/60',
+};
 
 export function OrdersPageClient() {
   const [orders, setOrders] = useState<Order[] | null>(null);
@@ -824,44 +832,30 @@ export function OrdersPageClient() {
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-1">
-                      {order.status !== 'pago' && (
+                      {/* Só as mudanças que fazem sentido para o status
+                          atual, e cada uma pergunta antes: no celular os
+                          botões ficam colados. "Cancelar sem estornar" não
+                          devolve dinheiro; quem devolve é o estorno. */}
+                      {acoesDoPedido(order).map((acao) => (
                         <button
+                          key={acao.status}
                           type="button"
                           disabled={updatingId === order.id}
-                          onClick={() => updateStatus(order, 'pago')}
-                          className="rounded-full bg-green-100 px-3 py-1.5 text-xs font-semibold text-green-700 disabled:opacity-50"
+                          onClick={() => {
+                            if (!window.confirm(acao.confirmacao)) return;
+                            updateStatus(
+                              order,
+                              acao.status,
+                              acao.status === 'enviado'
+                                ? trackingValue.trim() || undefined
+                                : undefined
+                            );
+                          }}
+                          className={`rounded-full px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${CORES_DA_ACAO[acao.status]}`}
                         >
-                          Marcar como pago
+                          {acao.rotulo}
                         </button>
-                      )}
-                      {order.status !== 'enviado' && order.status !== 'cancelado' && (
-                        <button
-                          type="button"
-                          disabled={updatingId === order.id}
-                          onClick={() =>
-                            updateStatus(order, 'enviado', trackingValue.trim() || undefined)
-                          }
-                          className="rounded-full bg-blue-100 px-3 py-1.5 text-xs font-semibold text-blue-700 disabled:opacity-50"
-                        >
-                          Marcar como enviado
-                        </button>
-                      )}
-                      {/* Estornar e cancelar são coisas diferentes, e a
-                          diferença é dinheiro. "Cancelar" mexe só aqui: devolve
-                          a peça ao estoque e fecha o pedido. "Estornar"
-                          devolve o valor no Asaas antes de fazer tudo isso.
-                          Pedido pago sem estorno deixa o dinheiro na conta e
-                          ninguém vai atrás, porque a tela já diz cancelado. */}
-                      {order.status !== 'cancelado' && (
-                        <button
-                          type="button"
-                          disabled={updatingId === order.id}
-                          onClick={() => updateStatus(order, 'cancelado')}
-                          className="rounded-full bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 disabled:opacity-50"
-                        >
-                          Cancelar sem estornar
-                        </button>
-                      )}
+                      ))}
                       {order.status === 'pago' && (
                         <button
                           type="button"
@@ -870,16 +864,6 @@ export function OrdersPageClient() {
                           className="rounded-full bg-red-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
                         >
                           {estornando === order.id ? 'Estornando...' : 'Estornar e cancelar'}
-                        </button>
-                      )}
-                      {order.status !== 'aguardando_pagamento' && (
-                        <button
-                          type="button"
-                          disabled={updatingId === order.id}
-                          onClick={() => updateStatus(order, 'aguardando_pagamento')}
-                          className="rounded-full bg-black/5 px-3 py-1.5 text-xs font-semibold text-black/60 disabled:opacity-50"
-                        >
-                          Voltar p/ aguardando
                         </button>
                       )}
                       <button

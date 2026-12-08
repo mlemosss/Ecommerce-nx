@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { TopBar } from '../../components/top-bar';
 import { api } from '../../lib/api';
-import { formatDate, formatPrice } from '../../lib/format';
+import { formatDia, formatPrice, hojeNaLoja } from '../../lib/format';
 import type { CustomPayment, PaymentMethod } from '../../lib/types';
 
 const METHOD_OPTIONS: { value: PaymentMethod; label: string }[] = [
@@ -19,7 +19,7 @@ export default function CustomPaymentsPage() {
   const [description, setDescription] = useState('');
   const [method, setMethod] = useState<PaymentMethod>('pix');
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => hojeNaLoja());
   const [submitting, setSubmitting] = useState(false);
 
   function load() {
@@ -76,7 +76,7 @@ export default function CustomPaymentsPage() {
         </div>
 
         <div className="card mt-4 flex items-center justify-between">
-          <span className="text-sm text-black/60">Total no período</span>
+          <span className="text-sm text-black/60">Total de todos os lançamentos</span>
           <span className="text-lg font-bold text-emerald-700">{formatPrice(total)}</span>
         </div>
 
@@ -132,7 +132,7 @@ export default function CustomPaymentsPage() {
                 <p className="text-sm font-semibold">{payment.description}</p>
                 <p className="text-xs text-black/50">
                   {METHOD_OPTIONS.find((m) => m.value === payment.method)?.label ?? payment.method} ·{' '}
-                  {formatDate(payment.date)}
+                  {formatDia(payment.date)}
                 </p>
               </div>
               <div className="flex items-center gap-3">
