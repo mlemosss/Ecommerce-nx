@@ -71,6 +71,7 @@ interface AsaasPayment {
    * o parcelamento inteiro.
    */
   installment?: string | null;
+  deleted?: boolean;
 }
 
 export interface AsaasPixQrCode {
@@ -83,6 +84,14 @@ export interface AsaasPixQrCode {
 
 /** Status em que o Asaas considera o pagamento resolvido. */
 export const ASAAS_PAID_STATUSES = new Set(['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH']);
+
+/**
+ * O Asaas respondeu, e disse não (4xx): nenhuma cobrança nasceu.
+ *
+ * É o oposto de rede caída ou 5xx, em que a cobrança pode ter sido criada e o
+ * cartão capturado sem a resposta chegar.
+ */
+export class AsaasRecusou extends InternalServerErrorException {}
 
 @Injectable()
 export class AsaasService {
@@ -124,6 +133,9 @@ export class AsaasService {
 
     if (!res.ok) {
       const message = body?.errors?.[0]?.description || 'Erro ao comunicar com o Asaas';
+      if (res.status >= 400 && res.status < 500 && res.status !== 408) {
+        throw new AsaasRecusou(message);
+      }
       throw new InternalServerErrorException(message);
     }
 
@@ -182,6 +194,16 @@ export class AsaasService {
       method: 'POST',
       body: JSON.stringify(description ? { description } : {}),
     });
+  }
+
+  /** Apaga uma cobrança ainda não paga: o link e o boleto deixam de valer. */
+  deletePayment(paymentId: string): Promise<unknown> {
+    return this.request(`/payments/${paymentId}`, { method: 'DELETE' });
+  }
+
+  /** O mesmo para um parcelamento inteiro. */
+  deleteInstallment(installmentId: string): Promise<unknown> {
+    return this.request(`/installments/${installmentId}`, { method: 'DELETE' });
   }
 
   getPayment(paymentId: string): Promise<AsaasPayment> {
