@@ -120,6 +120,12 @@ function generateOrderNumber(): string {
   return `NE${Math.floor(100000 + Math.random() * 900000)}`;
 }
 
+/** Quanto o primeiro envio pode levar cobrando antes de o segundo desistir dele. */
+const PRAZO_DE_PROCESSAMENTO_MS = 2 * 60 * 1000;
+
+const JA_PROCESSANDO =
+  'Seu pedido já está sendo processado. Aguarde um instante antes de tentar de novo.';
+
 function onlyDigits(value: string): string {
   return value.replace(/\D/g, '');
 }
@@ -612,7 +618,74 @@ export class OrdersService {
   }
 
   /** `remoteIp` é o IP de quem está comprando — o Asaas exige no cartão. */
+  /**
+   * A compra desta chave já virou pedido? Então é dele que se fala: criar outro
+   * era cobrar a cliente duas vezes — bastava a conexão cair depois da cobrança
+   * e ela tocar em "Confirmar pedido" de novo.
+   */
+  private async pedidoJaEnviado(checkoutKey: string) {
+    const anterior = await this.prisma.order.findUnique({
+      where: { checkoutKey },
+      include: { items: true },
+    });
+    if (!anterior) return null;
+
+    // Cartão recusado ou pedido cancelado: a nova tentativa é legítima.
+    if (anterior.status === 'cancelado') {
+      await this.prisma.order.updateMany({
+        where: { id: anterior.id, status: 'cancelado' },
+        data: { checkoutKey: null },
+      });
+      return null;
+    }
+
+    const resposta = {
+      order: anterior,
+      paymentUrl: null as string | null,
+      paid: false,
+      pix: null as { encodedImage: string; payload: string; expirationDate?: string } | null,
+      paymentWarning: null as string | null,
+    };
+
+    if (anterior.status !== 'aguardando_pagamento') return { ...resposta, paid: true };
+
+    const semCobranca = !anterior.asaasPaymentId;
+    if (semCobranca && Date.now() - anterior.createdAt.getTime() < PRAZO_DE_PROCESSAMENTO_MS) {
+      throw new ConflictException(JA_PROCESSANDO);
+    }
+
+    // No cartão não se oferece link: pagar por ele podia ser pagar de novo.
+    if (anterior.paymentMethod === 'cartao') {
+      return {
+        ...resposta,
+        paymentWarning:
+          'Já recebemos este pedido e o pagamento ainda está sendo confirmado. ' +
+          'Não tente pagar de novo. Se preferir, chame a gente no WhatsApp.',
+      };
+    }
+
+    if (!anterior.asaasPaymentId) {
+      return {
+        ...resposta,
+        paymentWarning:
+          'Seu pedido já foi registrado, mas o pagamento não foi gerado. ' +
+          'Chame a gente no WhatsApp.',
+      };
+    }
+
+    const pix =
+      anterior.paymentMethod === 'pix'
+        ? await this.asaas.getPixQrCode(anterior.asaasPaymentId).catch(() => null)
+        : null;
+
+    return { ...resposta, paymentUrl: anterior.asaasInvoiceUrl, pix };
+  }
+
   async create(dto: CreateOrderDto, remoteIp?: string) {
+    // Antes de tudo, até do cupom: o de primeira compra recusaria o reenvio.
+    const repetido = dto.checkoutKey ? await this.pedidoJaEnviado(dto.checkoutKey) : null;
+    if (repetido) return repetido;
+
     // Antes de gravar qualquer coisa: parcelamento acima do anunciado é recusado
     // aqui, sem deixar cliente atualizada nem pedido pela metade.
     const parcelas = resolverParcelas(
@@ -718,6 +791,7 @@ export class OrdersService {
         data: {
           orderNumber: generateOrderNumber(),
           reviewToken: generateReviewToken(),
+          checkoutKey: dto.checkoutKey,
           customerId: customer.id,
           customerName: dto.customerName,
           customerEmail: dto.customerEmail,
@@ -759,7 +833,13 @@ export class OrdersService {
         },
         include: { items: true },
       });
-    }, { timeout: 15000 });
+    }, { timeout: 15000 }).catch((err) => {
+      // Dois envios ao mesmo tempo: o índice único deixa só um passar.
+      if (err?.code === 'P2002' && String(err.meta?.target).includes('checkoutKey')) {
+        throw new ConflictException(JA_PROCESSANDO);
+      }
+      throw err;
+    });
 
     await this.abandonedCart.markRecovered(dto.customerEmail);
 

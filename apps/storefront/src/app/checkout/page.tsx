@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { chaveDoCheckout, esquecerChaveDoCheckout } from '../../lib/chave-do-checkout';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useCart } from '../../lib/cart-context';
@@ -58,6 +59,8 @@ export default function CheckoutPage() {
   // Desmarcado por padrão: consentimento pré-marcado não vale.
   const [wantsReminder, setWantsReminder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  // O botão desabilitado só vale depois de a tela redesenhar; a trava, na hora.
+  const enviando = useRef(false);
   const [error, setError] = useState('');
 
   const [name, setName] = useState('');
@@ -408,9 +411,11 @@ export default function CheckoutPage() {
       }
     }
 
+    if (enviando.current) return;
+    enviando.current = true;
     setSubmitting(true);
     try {
-      const result = await createOrder({
+      const compra = {
         customerName: name,
         customerEmail: email,
         customerPhone: phone,
@@ -456,7 +461,8 @@ export default function CheckoutPage() {
               installmentCount: installments,
             }
           : {}),
-      });
+      };
+      const result = await createOrder({ ...compra, checkoutKey: chaveDoCheckout(compra) });
 
       // Purchase antes de esvaziar o carrinho: é a última vez que os itens
       // existem nesta tela, e a de confirmação só recebe número e total pela
@@ -477,6 +483,7 @@ export default function CheckoutPage() {
         trackPurchase({ orderNumber: result.order.orderNumber, items: itensDoPixel() });
       }
 
+      esquecerChaveDoCheckout();
       clearCart();
 
       // O QR Code é grande demais para a URL: vai pela sessão da aba, que a
@@ -511,6 +518,7 @@ export default function CheckoutPage() {
           : 'Não conseguimos concluir o pedido agora — o problema é do nosso lado. Fale com a gente no WhatsApp que a gente fecha por lá, com as mesmas peças e o mesmo preço.'
       );
     } finally {
+      enviando.current = false;
       setSubmitting(false);
     }
   }

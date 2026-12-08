@@ -161,6 +161,8 @@ export interface CreateOrderItemInput {
 }
 
 export interface CreateOrderInput {
+  /** Repetida quando é a mesma compra sendo reenviada. */
+  checkoutKey?: string;
   customerName: string;
   customerEmail: string;
   customerPhone: string;
