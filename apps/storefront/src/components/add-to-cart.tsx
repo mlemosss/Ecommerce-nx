@@ -6,6 +6,7 @@ import type { Product } from '../lib/types';
 import { useCart } from '../lib/cart-context';
 import { getVariantPrice } from '../lib/products';
 import { formatInstallments, formatPrice } from '../lib/format';
+import { precoAnterior } from '../lib/preco';
 import { trackAddToCart, trackViewContent } from '../lib/pixel';
 import { describeBlocks } from '../lib/description';
 import {
@@ -102,14 +103,16 @@ export function AddToCart({ product, sizeGuide }: { product: Product; sizeGuide?
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [varianteEmTela?.id]);
 
+  const antigo = precoAnterior({ price, compareAtPrice: product.compareAtPrice });
+
   return (
     <div className="flex flex-col gap-7">
       <div>
         <div className="flex items-baseline gap-3">
           <span className="text-3xl font-black tracking-tight">{formatPrice(price)}</span>
-          {product.compareAtPrice && (
+          {antigo !== null && (
             <span className="text-lg text-ink/60 line-through">
-              {formatPrice(product.compareAtPrice)}
+              {formatPrice(antigo)}
             </span>
           )}
         </div>

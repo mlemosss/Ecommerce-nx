@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { combinaComBusca } from '../../lib/busca';
 import { useProducts } from '../../lib/products-context';
 import { ProductCard } from '../../components/product-card';
 import { RecentlyViewed } from '../../components/recently-viewed';
@@ -14,11 +15,7 @@ export function SearchPageClient() {
   const [query, setQuery] = useState(initialQuery);
 
   const results = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    if (!term) return [];
-    return products.filter((p) =>
-      [p.name, p.category, p.description].some((field) => field.toLowerCase().includes(term))
-    );
+    return products.filter((p) => combinaComBusca([p.name, p.category, p.description], query));
   }, [query, products]);
 
   function handleSubmit(e: React.FormEvent) {
