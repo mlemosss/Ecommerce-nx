@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import type { Product } from '../lib/types';
 import { formatPrice } from '../lib/format';
+import { descontoPercentual } from '../lib/preco';
+import { corUnica } from '../lib/vitrine';
 import { ProductImage } from './product-image';
 import { FavoriteButton } from './favorite-button';
 import { isSoldOut, stockWarning } from '../lib/availability';
@@ -20,10 +22,8 @@ export function ProductCard({
     : undefined;
 
   // Só mostra desconto quando ele é real: preço "de" acima do preço atual.
-  const discount =
-    !product.priceRange && product.compareAtPrice && product.compareAtPrice > product.price
-      ? Math.round((1 - product.price / product.compareAtPrice) * 100)
-      : null;
+  const discount = product.priceRange ? null : descontoPercentual(product);
+  const cor = corUnica(product.colors);
 
   /**
    * Aviso de estoque baixo, tirado do número real.
@@ -87,6 +87,7 @@ export function ProductCard({
         <h3 className="text-[11px] font-semibold uppercase leading-relaxed tracking-[0.12em] underline-offset-4 group-hover:underline">
           {product.name}
         </h3>
+        {cor && <p className="mt-0.5 text-xs capitalize text-ink/60">{cor.toLowerCase()}</p>}
         <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2">
           {discount !== null && product.compareAtPrice && (
             <span className="text-xs text-ink/60 line-through">

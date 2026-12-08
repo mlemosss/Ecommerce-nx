@@ -225,7 +225,7 @@ export default async function ProductDetailPage({ params }: { params: { slug: st
           responde "fica transparente?" sem ler tres paragrafos. */}
       {atributosDe(product.slug).length > 0 && (
         <section className="mt-16 border-t border-line pt-12">
-          <p className="eyebrow text-ink/50">Ficha da peca</p>
+          <p className="eyebrow text-ink/50">Ficha da peça</p>
           <h2 className="section-title mt-3">O que ela tem</h2>
           <dl className="mt-8 grid gap-px bg-line sm:grid-cols-2">
             {atributosDe(product.slug).map((a) => (
