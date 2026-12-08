@@ -88,7 +88,7 @@ export function SizeGuide({ category, sizeGuide }: { category: string; sizeGuide
         <div
           role="dialog"
           aria-label="Tabela de medidas"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50 p-4 sm:items-center"
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-ink/50 p-4 sm:items-center"
           onClick={() => setOpen(false)}
         >
           <div
