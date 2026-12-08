@@ -259,6 +259,9 @@ model Coupon {
 model Order {
   id                String      @id @default(cuid())
   orderNumber       String      @unique
+  // Chave da compra, gerada no navegador. Unica: e o que impede o mesmo
+  // checkout de virar dois pedidos e duas cobrancas.
+  checkoutKey       String?     @unique
   customerId        String?
   customer          Customer?   @relation(fields: [customerId], references: [id])
   customerName      String

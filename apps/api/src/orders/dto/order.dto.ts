@@ -7,6 +7,7 @@ import {
   IsIn,
   IsNumber,
   IsOptional,
+  Matches,
   IsString,
   MaxLength,
   Min,
@@ -59,6 +60,11 @@ export class CreditCardDto {
 }
 
 export class CreateOrderDto {
+  /** Identifica a compra no navegador: reenviar a mesma chave não cobra de novo. */
+  @IsOptional()
+  @Matches(/^[A-Za-z0-9-]{16,64}$/)
+  checkoutKey?: string;
+
   /** Retirada em maos, combinada depois da compra. Zera o frete no servidor. */
   @IsOptional()
   @IsBoolean()
