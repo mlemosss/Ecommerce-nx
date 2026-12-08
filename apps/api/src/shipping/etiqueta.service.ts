@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import { EmailService } from '../email/email.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import { ShippingService } from './shipping.service';
 
 /**
  * Compra e imprime a etiqueta pelo Melhor Envio.
@@ -28,8 +29,51 @@ export class EtiquetaService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly settings: SettingsService,
-    private readonly emailService: EmailService
+    private readonly emailService: EmailService,
+    private readonly shipping: ShippingService
   ) {}
+
+  /**
+   * Pedido com frete grátis não passa por cotação no checkout e fica sem
+   * transportadora. Na emissão vale a mais barata cotada agora.
+   */
+  private async escolherTransportadora(order: {
+    id: string;
+    zipCode: string | null;
+    subtotal: number;
+    items: { productId: string; quantity: number; unitPrice: number }[];
+  }): Promise<string> {
+    const products = await this.prisma.product.findMany({
+      where: { id: { in: order.items.map((i) => i.productId) } },
+      select: { id: true, category: true },
+    });
+    const categoria = new Map(products.map((p) => [p.id, p.category]));
+    const { options } = await this.shipping.quote({
+      toZipCode: order.zipCode ?? '',
+      subtotal: order.subtotal,
+      items: order.items.map((i) => ({
+        category: categoria.get(i.productId),
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+      })),
+    });
+
+    const [barata] = [...options].sort((a, b) => a.price - b.price);
+    if (!barata) {
+      throw new BadRequestException(
+        'Não consegui cotar o frete deste pedido. Emita a etiqueta pelo site do Melhor Envio.'
+      );
+    }
+
+    await this.prisma.order.update({
+      where: { id: order.id },
+      data: {
+        shippingServiceId: barata.id,
+        shippingServiceName: `${barata.company} ${barata.name}`.trim(),
+      },
+    });
+    return barata.id;
+  }
 
   private baseUrl(): string {
     return process.env.MELHOR_ENVIO_ENV === 'sandbox'
@@ -136,16 +180,12 @@ export class EtiquetaService {
     let shipmentId = order.shipmentId;
 
     if (!shipmentId) {
-      if (!order.shippingServiceId) {
-        throw new BadRequestException(
-          'Este pedido não guardou a transportadora escolhida. Emita esta etiqueta pelo site do Melhor Envio; os próximos pedidos já saem com ela.'
-        );
-      }
+      const servico = order.shippingServiceId ?? (await this.escolherTransportadora(order));
 
       const carrinho = await this.chamar<{ id: string }>(
         '/cart',
         {
-          service: Number(order.shippingServiceId),
+          service: Number(servico),
           from: {
             name: settings.legalName || settings.storeName,
             phone: (settings.contactWhatsapp ?? '').replace(/\D/g, ''),

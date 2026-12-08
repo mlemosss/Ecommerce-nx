@@ -48,6 +48,23 @@ function parseRows(
   return list.map((row) => toStringMap(row as Record<string, unknown>));
 }
 
+function preenchidos<K extends string>(
+  row: Record<string, string>,
+  campos: K[]
+): Partial<Record<K, string>> {
+  const saida: Partial<Record<K, string>> = {};
+  for (const campo of campos) {
+    const valor = row[campo]?.trim();
+    if (valor) saida[campo] = valor;
+  }
+  return saida;
+}
+
+/** Célula vazia é "não informado"; `Number('')` daria zero. */
+function numeroOpcional(valor: string | undefined): number | undefined {
+  return valor?.trim() ? Number(valor) : undefined;
+}
+
 @Injectable()
 export class ImportService {
   constructor(private readonly prisma: PrismaService) {}
@@ -74,19 +91,24 @@ export class ImportService {
       try {
         const email = row.email?.trim() || undefined;
         const documentNumber = row.documentNumber?.trim() || undefined;
+        // Só o que veio preenchido. Mandar `null` no resto apagava telefone,
+        // CPF e endereço de quem já estava cadastrado.
+        const personType = row.personType?.trim().toUpperCase();
         const data = {
           name,
-          personType: row.personType?.trim().toUpperCase() === 'PJ' ? 'PJ' : 'PF',
-          documentNumber: documentNumber ?? null,
-          phone: row.phone?.trim() || null,
-          email: email ?? null,
-          city: row.city?.trim() || null,
-          state: row.state?.trim() || null,
-          zipCode: row.zipCode?.trim() || null,
-          street: row.street?.trim() || null,
-          number: row.number?.trim() || null,
-          complement: row.complement?.trim() || null,
-          neighborhood: row.neighborhood?.trim() || null,
+          ...(personType ? { personType: personType === 'PJ' ? 'PJ' : 'PF' } : {}),
+          ...preenchidos(row, [
+            'documentNumber',
+            'phone',
+            'email',
+            'city',
+            'state',
+            'zipCode',
+            'street',
+            'number',
+            'complement',
+            'neighborhood',
+          ]),
         };
 
         const existing = email
@@ -127,8 +149,8 @@ export class ImportService {
       const category = row.category?.trim();
       const color = row.color?.trim();
       const size = row.size?.trim();
-      const price = Number(row.price);
-      const costPrice = Number(row.costPrice);
+      const price = numeroOpcional(row.price);
+      const costPrice = numeroOpcional(row.costPrice);
       // Estoque ausente ou celula vazia nao e zero: e "este arquivo nao fala
       // de estoque". A planilha de precos do fornecedor nao traz a coluna, e
       // `Number("")` e 0 - entao importar precos zerava o saldo de toda
@@ -140,7 +162,9 @@ export class ImportService {
       const stockInformado = row.stock?.trim();
       const stock = stockInformado ? Number(stockInformado) : undefined;
 
-      if (!name || !category || !color || !size || Number.isNaN(price) || Number.isNaN(costPrice)) {
+      const precoInvalido = price !== undefined && !(price > 0);
+      const custoInvalido = costPrice !== undefined && !(costPrice >= 0);
+      if (!name || !category || !color || !size || precoInvalido || custoInvalido) {
         result.errors.push({
           row: rowNumber,
           message: 'Campos obrigatórios ausentes ou inválidos (name, category, price, costPrice, color, size)',
@@ -162,6 +186,13 @@ export class ImportService {
         let product = await this.prisma.product.findFirst({ where: { name } });
 
         if (!product) {
+          if (price === undefined || costPrice === undefined) {
+            result.errors.push({
+              row: rowNumber,
+              message: 'Produto novo precisa de preço (price) e custo (costPrice)',
+            });
+            continue;
+          }
           const slug = await this.uniqueSlug(name);
           product = await this.prisma.product.create({
             data: { name, slug, category, price, costPrice, compareAtPrice },

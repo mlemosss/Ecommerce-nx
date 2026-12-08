@@ -1,6 +1,6 @@
 # NO EXCUSE — Loja de Roupas de Academia
 
-> Login do painel admin (seed): `admin@noexcuse.com.br` / `NoExcuse@2026`
+> O acesso ao painel não fica neste repositório. Peça à responsável pela loja.
 
 Monorepo [Nx](https://nx.dev) com três aplicações:
 

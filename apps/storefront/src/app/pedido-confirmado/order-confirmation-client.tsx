@@ -76,7 +76,9 @@ export function OrderConfirmationClient({
 
   return (
     <div className="container-page flex flex-col items-center gap-4 py-24 text-center">
-      {orderNumber && total !== null && (
+      {/* Só com pagamento: Pix ou boleto gerado e não pago não é venda, e
+          contá-lo ensinava o Google Ads a buscar quem não paga. */}
+      {paid && orderNumber && total !== null && (
         <PurchaseEvent
           orderNumber={orderNumber}
           total={total}

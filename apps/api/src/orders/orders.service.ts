@@ -8,7 +8,8 @@ import {
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { ASAAS_PAID_STATUSES, AsaasService } from '../asaas/asaas.service';
+import { ASAAS_PAID_STATUSES, AsaasRecusou, AsaasService } from '../asaas/asaas.service';
+import { vencimentoDaCobranca } from './vencimento';
 import { CouponsService } from '../coupons/coupons.service';
 import { EmailService } from '../email/email.service';
 import { AbandonedCartService } from '../abandoned-cart/abandoned-cart.service';
@@ -30,8 +31,6 @@ const BILLING_TYPE: Record<CreateOrderDto['paymentMethod'], 'PIX' | 'CREDIT_CARD
   cartao: 'CREDIT_CARD',
   boleto: 'BOLETO',
 };
-
-const PAYMENT_DUE_DAYS = 3;
 
 /**
  * Frete padrão quando nem as Configurações respondem. Espelha o `@default` de
@@ -79,6 +78,9 @@ const DEBITED_STATUSES = new Set(['pago', 'enviado']);
  * cobrança a mais, não uma cliente cobrada duas vezes.
  */
 const REUSABLE_ASAAS_STATUSES = new Set(['PENDING', 'AWAITING_RISK_ANALYSIS']);
+
+/** Cobranças que ainda recebem dinheiro, e por isso são apagadas no cancelamento. */
+const CANCELAVEIS_NO_ASAAS = new Set(['PENDING', 'OVERDUE', 'AWAITING_RISK_ANALYSIS']);
 
 /**
  * O que fazer quando a peça não está mais lá na hora de dar baixa.
@@ -550,7 +552,9 @@ export class OrdersService {
     code: string | undefined,
     subtotal: number,
     items: { quantity: number }[],
-    customerDocument?: string
+    customerDocument?: string,
+    /** O desconto que a tela mostrou. */
+    descontoVisto?: number
   ): Promise<{ discount: number; appliedCoupon: string | null }> {
     const settings = await this.settings.get().catch(() => null);
     const tiers = parseTiers(settings?.progressiveDiscount);
@@ -560,6 +564,7 @@ export class OrdersService {
 
     let coupon = 0;
     let couponCode: string | null = null;
+    let recusa: string | null = null;
     if (code?.trim()) {
       // O CPF vai junto: cupom de primeira compra é conferido aqui, no
       // servidor, e não só na tela. Sem isto bastava um POST direto para
@@ -572,12 +577,30 @@ export class OrdersService {
       if ('discountAmount' in result && result.valid) {
         coupon = round2(Math.min(subtotal, result.discountAmount));
         couponCode = result.code;
+      } else {
+        recusa = ('message' in result && result.message) || 'Cupom inválido.';
       }
     }
 
     const couponWins = Boolean(couponCode) && coupon > 0 && coupon >= progressive;
+    const discount = Math.min(subtotal, Math.max(progressive, coupon));
+
+    // Quem aplicou um cupom e viu um total não pode ser cobrada acima dele sem
+    // aviso. Antes o cupom recusado aqui era descartado calado.
+    if (code?.trim()) {
+      const viuMais =
+        descontoVisto === undefined
+          ? recusa !== null && progressive === 0
+          : descontoVisto > discount + 0.01;
+      if (viuMais) {
+        throw new BadRequestException(
+          `${recusa ?? 'O desconto mudou.'} Remova o cupom, confira o total e tente de novo.`
+        );
+      }
+    }
+
     return {
-      discount: Math.min(subtotal, Math.max(progressive, coupon)),
+      discount,
       appliedCoupon: couponWins ? couponCode : null,
     };
   }
@@ -683,7 +706,10 @@ export class OrdersService {
         dto.couponCode,
         subtotal,
         items,
-        dto.customerDocument
+        dto.customerDocument,
+        // Preço que baixou entre a tela e o servidor já favorece a cliente:
+        // só o que passar dessa diferença conta como desconto perdido.
+        dto.discount - Math.max(0, dto.subtotal - subtotal)
       );
       const shipping = await this.resolveShipping(dto, subtotal, items);
       const total = round2(Math.max(0, subtotal + shipping - discount));
@@ -758,6 +784,7 @@ export class OrdersService {
      * id —, que é o que realmente importa.
      */
     let cobrancaCriada: string | null = null;
+    let tentouCobrar = false;
 
     try {
       const customer = await this.asaas.createCustomer({
@@ -767,15 +794,13 @@ export class OrdersService {
         mobilePhone: onlyDigits(dto.customerPhone),
       });
 
-      const dueDate = new Date();
-      dueDate.setDate(dueDate.getDate() + PAYMENT_DUE_DAYS);
-
+      tentouCobrar = true;
       const payment = await this.asaas.createPayment({
         customer: customer.id,
         billingType: BILLING_TYPE[dto.paymentMethod],
         // Valor cobrado é o calculado pelo servidor, não o que o cliente mandou.
         value: order.total,
-        dueDate: dueDate.toISOString().slice(0, 10),
+        dueDate: vencimentoDaCobranca(dto.paymentMethod),
         description: `Pedido ${order.orderNumber}`,
         externalReference: order.id,
         // Parcelamento: a loja anuncia 3x, então precisa pedir ao Asaas.
@@ -930,6 +955,12 @@ export class OrdersService {
       // A trava é `cobrancaCriada`, não o banco: se for a própria gravação do
       // vínculo que falhar, `asaasPaymentId` continua nulo e um `where` por ele
       // cancelaria o pedido cobrado. A variável guarda o fato.
+      // Sem resposta do Asaas não é recusa: o cartão pode ter sido capturado.
+      // Cancelar e pedir nova tentativa cobrava a cliente duas vezes.
+      if (payingWithCard && tentouCobrar && !cobrancaCriada && !(err instanceof AsaasRecusou)) {
+        return this.conferirCobrancaIncerta(order, err);
+      }
+
       if (payingWithCard) {
         if (cobrancaCriada) {
           this.logger.error(
@@ -950,6 +981,100 @@ export class OrdersService {
       // hora em que a pessoa abrir.
       await this.emailService.sendOrderAwaitingPayment(order);
       return { order, paymentUrl: null, paid: false, paymentWarning: message };
+    }
+  }
+
+  /**
+   * A criação da cobrança no cartão não respondeu. Pergunta ao Asaas o que
+   * existe e, na dúvida, mantém o pedido e pede para NÃO pagar de novo.
+   */
+  private async conferirCobrancaIncerta<
+    T extends { id: string; orderNumber: string; customerName: string; total: number },
+  >(order: T, erro: unknown) {
+    this.logger.error(`Pedido ${order.orderNumber}: cartão sem resposta do Asaas: ${erro}`);
+
+    const cobrancas = await this.asaas
+      .listPaymentsByExternalReference(order.id)
+      .then((r) => (r.data ?? []).filter((p) => !p.deleted))
+      .catch(() => []);
+    const paga = cobrancas.find((p) => ASAAS_PAID_STATUSES.has(p.status));
+
+    if (paga) {
+      const confirmado = await this.markPaidByAsaasPaymentId(paga.id, order.id);
+      return {
+        order: confirmado ?? order,
+        paymentUrl: paga.invoiceUrl,
+        paid: true,
+        pix: null,
+        paymentWarning: null,
+      };
+    }
+
+    const emAnalise = cobrancas.find((p) => REUSABLE_ASAAS_STATUSES.has(p.status));
+    if (emAnalise) {
+      await this.prisma.order.updateMany({
+        where: { id: order.id, asaasPaymentId: null },
+        data: { asaasPaymentId: emAnalise.id, asaasInvoiceUrl: emAnalise.invoiceUrl },
+      });
+    }
+
+    await this.alertarEquipe(`Cartão sem confirmação: ${order.orderNumber}`, [
+      `O Asaas não respondeu à cobrança do pedido ${order.orderNumber} ` +
+        `(${order.customerName}, ${reais(order.total)}).`,
+      'Confira no painel do Asaas se o cartão foi cobrado antes de falar com a cliente.',
+    ]);
+
+    return {
+      order,
+      paymentUrl: null,
+      paid: false,
+      pix: null,
+      paymentWarning:
+        'Não conseguimos confirmar o pagamento do cartão. Não tente pagar de novo: ' +
+        'vamos conferir e falar com você. Se preferir, chame a gente no WhatsApp.',
+    };
+  }
+
+  /**
+   * Apaga no Asaas as cobranças em aberto de um pedido que deixou de existir.
+   *
+   * Sem isto o boleto e o Pix continuavam pagáveis, e o dinheiro entrava para
+   * um pedido cancelado ou apagado. Nunca derruba quem chamou: se o Asaas
+   * falhar, a equipe é avisada para apagar à mão.
+   *
+   * Devolve `true` quando não sobrou cobrança em aberto.
+   */
+  private async cancelarCobrancas(order: {
+    id: string;
+    orderNumber: string;
+    asaasPaymentId: string | null;
+  }): Promise<boolean> {
+    try {
+      if (!this.asaas.isConfigured()) return false;
+
+      const cobrancas = await this.asaas
+        .listPaymentsByExternalReference(order.id)
+        .then((r) => r.data ?? []);
+
+      const parcelamentos = new Set<string>();
+      for (const cobranca of cobrancas) {
+        if (cobranca.deleted || !CANCELAVEIS_NO_ASAAS.has(cobranca.status)) continue;
+        if (!cobranca.installment) {
+          await this.asaas.deletePayment(cobranca.id);
+        } else if (!parcelamentos.has(cobranca.installment)) {
+          parcelamentos.add(cobranca.installment);
+          await this.asaas.deleteInstallment(cobranca.installment);
+        }
+      }
+      return !cobrancas.some((p) => ASAAS_PAID_STATUSES.has(p.status));
+    } catch (err) {
+      this.logger.error(`Pedido ${order.orderNumber}: cobrança não apagada no Asaas: ${err}`);
+      await this.alertarEquipe(`Cobrança ainda ativa: ${order.orderNumber}`, [
+        `O pedido ${order.orderNumber} foi cancelado ou apagado, mas a cobrança no Asaas ` +
+          'não pôde ser removida.',
+        'Apague a cobrança no painel do Asaas para a cliente não pagar um pedido que não existe.',
+      ]);
+      return false;
     }
   }
 
@@ -1067,7 +1192,8 @@ export class OrdersService {
     // status anterior era "enviado" e não "pago".
     const virouPago = dto.status === 'pago' && !DEBITED_STATUSES.has(current.status);
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    let venceu = false;
+    let updated = await this.prisma.$transaction(async (tx) => {
       /**
        * Quem move o pedido é quem viu o status anterior.
        *
@@ -1108,9 +1234,23 @@ export class OrdersService {
       // pelos mesmos helpers do webhook para não divergirem.
       await this.syncStock(tx, current, dto.status);
       await this.syncCouponUsage(tx, current, dto.status);
+      venceu = true;
 
       return tx.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
     });
+
+    // Só pedido que ainda não foi pago: cancelar um pago "sem estornar" não
+    // mexe no dinheiro. O vínculo sai junto, para que reabrir o pedido gere
+    // uma cobrança nova em vez de apontar para a apagada.
+    if (venceu && dto.status === 'cancelado' && current.status === 'aguardando_pagamento') {
+      if (await this.cancelarCobrancas(current)) {
+        await this.prisma.order.updateMany({
+          where: { id, status: 'cancelado' },
+          data: { asaasPaymentId: null, asaasInvoiceUrl: null },
+        });
+        updated = { ...updated, asaasPaymentId: null, asaasInvoiceUrl: null };
+      }
+    }
 
     if (dto.status === 'enviado') {
       await this.emailService.sendOrderShipped(updated);
@@ -1206,7 +1346,7 @@ export class OrdersService {
       // pagou pode ser a que o nosso banco não conhece.
       const existentes = await this.asaas
         .listPaymentsByExternalReference(order.id)
-        .then((r) => r.data ?? [])
+        .then((r) => (r.data ?? []).filter((p) => !p.deleted))
         .catch((err) => {
           // Sem resposta do Asaas seguimos criando, como antes. Fica no log
           // porque é aqui que uma cobrança duplicada pode nascer.
@@ -1258,14 +1398,11 @@ export class OrdersService {
           })
         ).id;
 
-      const dueDate = new Date();
-      dueDate.setDate(dueDate.getDate() + PAYMENT_DUE_DAYS);
-
       const payment = await this.asaas.createPayment({
         customer: asaasCustomerId,
         billingType: 'UNDEFINED',
         value: order.total,
-        dueDate: dueDate.toISOString().slice(0, 10),
+        dueDate: vencimentoDaCobranca('indefinido'),
         description: `Pedido ${order.orderNumber}`,
         externalReference: order.id,
       });
@@ -1577,7 +1714,7 @@ export class OrdersService {
     // transação, abaixo.
     await this.findOne(id);
 
-    await this.prisma.$transaction(async (tx) => {
+    const apagado = await this.prisma.$transaction(async (tx) => {
       /**
        * O status tem que ser lido aqui dentro, e não antes.
        *
@@ -1606,7 +1743,12 @@ export class OrdersService {
       await this.syncCouponUsage(tx, atual, 'cancelado');
       await tx.orderItem.deleteMany({ where: { orderId: id } });
       await tx.order.delete({ where: { id } });
+      return atual;
     });
+
+    if (apagado && !DEBITED_STATUSES.has(apagado.status)) {
+      await this.cancelarCobrancas(apagado);
+    }
 
     return { deleted: true };
   }

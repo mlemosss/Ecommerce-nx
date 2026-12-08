@@ -15,6 +15,13 @@
 # que ja disfarcou um erro de schema por dois deploys.
 set -e
 
+# So o deploy de producao mexe no banco. Um preview roda codigo de branch que
+# ninguem aprovou, e com o mesmo DATABASE_URL ele alteraria o banco da loja.
+if [ -n "$VERCEL_ENV" ] && [ "$VERCEL_ENV" != "production" ]; then
+  echo "Ambiente $VERCEL_ENV: migracao do banco ignorada."
+  exit 0
+fi
+
 MAX=3
 
 tentativa=1

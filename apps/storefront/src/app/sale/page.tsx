@@ -1,3 +1,4 @@
+import { descontoPercentual } from '../../lib/preco';
 import Link from 'next/link';
 import { getProducts } from '../../lib/products';
 import { ProductCard } from '../../components/product-card';
@@ -19,7 +20,7 @@ export default async function SalePage() {
   );
 
   const biggestDiscount = onSale.reduce((max, p) => {
-    const off = Math.round((1 - p.price / (p.compareAtPrice as number)) * 100);
+    const off = descontoPercentual(p) ?? 0;
     return off > max ? off : max;
   }, 0);
 

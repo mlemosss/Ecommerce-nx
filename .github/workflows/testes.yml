@@ -1,0 +1,26 @@
+name: Testes
+
+on:
+  pull_request:
+  push:
+    branches: [claude/loja-roupas-academia-cpyyty]
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    env:
+      NX_DAEMON: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install --no-audit --no-fund
+      - run: npx nx run-many -t test -p api admin storefront
+      - run: npx nx run api:build-serverless
+      - run: npx tsc --noEmit -p apps/admin/tsconfig.json
+      - run: npx tsc --noEmit -p apps/storefront/tsconfig.json

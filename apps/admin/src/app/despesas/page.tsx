@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { TopBar } from '../../components/top-bar';
 import { api } from '../../lib/api';
-import { formatDate, formatPrice } from '../../lib/format';
+import { formatDia, formatPrice, hojeNaLoja } from '../../lib/format';
 import type { Expense } from '../../lib/types';
 
 const CATEGORY_OPTIONS = ['Fixa', 'Estoque', 'Marketing', 'Operacional', 'Outra'];
@@ -14,7 +14,7 @@ export default function ExpensesPage() {
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState(CATEGORY_OPTIONS[0]);
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => hojeNaLoja());
   const [submitting, setSubmitting] = useState(false);
 
   function load() {
@@ -62,7 +62,7 @@ export default function ExpensesPage() {
 
       <div className="px-4 pt-4">
         <div className="card flex items-center justify-between">
-          <span className="text-sm text-black/60">Total no período</span>
+          <span className="text-sm text-black/60">Total de todos os lançamentos</span>
           <span className="text-lg font-bold text-red-600">{formatPrice(total)}</span>
         </div>
 
@@ -113,7 +113,7 @@ export default function ExpensesPage() {
               <div>
                 <p className="text-sm font-semibold">{expense.description}</p>
                 <p className="text-xs text-black/50">
-                  {expense.category} · {formatDate(expense.date)}
+                  {expense.category} · {formatDia(expense.date)}
                 </p>
               </div>
               <div className="flex items-center gap-3">

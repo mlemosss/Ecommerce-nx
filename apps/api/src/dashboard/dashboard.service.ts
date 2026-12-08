@@ -73,6 +73,24 @@ function startOfMonth(date: Date): Date {
 }
 
 /**
+ * O dia de um lançamento (despesa, pagamento avulso), como 00:00 UTC.
+ *
+ * Eles são datados por dia e gravados à meia-noite UTC; comparar isso com o
+ * início do dia em Brasília (03:00 UTC) jogava o lançamento de hoje para
+ * ontem. Registro antigo com hora vale pelo dia em que era na loja.
+ */
+function diaDoLancamento(date: Date): Date {
+  if (date.getTime() % 86_400_000 === 0) return date;
+  return diaDeHoje(date);
+}
+
+/** O dia do calendário da loja, no mesmo formato dos lançamentos. */
+function diaDeHoje(date: Date): Date {
+  const { ano, mes, dia } = calendarioDaLoja(date);
+  return new Date(Date.UTC(ano, mes - 1, dia));
+}
+
+/**
  * Status de pedido do site que ja viraram dinheiro.
  *
  * Os mesmos que seguram estoque em OrdersService: pago e enviado. Cancelado
@@ -89,6 +107,8 @@ export class DashboardService {
     const now = new Date();
     const todayStart = startOfDay(now);
     const monthStart = startOfMonth(now);
+    const hoje = diaDeHoje(now);
+    const primeiroDia = new Date(Date.UTC(hoje.getUTCFullYear(), hoje.getUTCMonth(), 1));
 
     const [
       allSales,
@@ -109,7 +129,7 @@ export class DashboardService {
         where: { status: 'concluida', createdAt: { gte: monthStart } },
         include: { items: { include: { productVariant: { include: { product: true } } } } },
       }),
-      this.prisma.expense.findMany({ where: { date: { gte: monthStart } } }),
+      this.prisma.expense.findMany({ where: { date: { gte: primeiroDia } } }),
       // Fiado e venda com link de cartao pendente sao o mesmo dinheiro prometido
       // que ainda nao entrou.
       this.prisma.sale.findMany({
@@ -120,7 +140,7 @@ export class DashboardService {
         where: { installments: { gt: 1 }, status: { notIn: ['cancelada'] } },
       }),
       this.prisma.customPayment.findMany(),
-      this.prisma.customPayment.findMany({ where: { date: { gte: monthStart } } }),
+      this.prisma.customPayment.findMany({ where: { date: { gte: primeiroDia } } }),
 
       // As vendas da loja online. Esta tela lia só `sale` — o balcão — e
       // `customPayment`. Todo pedido do site ficava de fora: entradas do dia,
@@ -169,15 +189,21 @@ export class DashboardService {
 
     const todayIn =
       sum(allSales.filter((s) => s.createdAt >= todayStart).map((s) => s.total)) +
-      sum(allCustomPayments.filter((c) => c.date >= todayStart).map((c) => c.amount)) +
+      sum(allCustomPayments.filter((c) => diaDoLancamento(c.date) >= hoje).map((c) => c.amount)) +
       sum(allOrders.filter((o) => o.createdAt >= todayStart).map((o) => o.total));
-    const todayOut = sum(allExpenses.filter((e) => e.date >= todayStart).map((e) => e.amount));
+    const todayOut = sum(allExpenses.filter((e) => diaDoLancamento(e.date) >= hoje).map((e) => e.amount));
 
     const monthRevenue =
       sum(monthSales.map((s) => s.total)) +
-      sum(monthCustomPayments.map((c) => c.amount)) +
+      sum(
+        monthCustomPayments
+          .filter((c) => diaDoLancamento(c.date) >= primeiroDia)
+          .map((c) => c.amount)
+      ) +
       sum(monthOrders.map((o) => o.total));
-    const monthExpensesTotal = sum(monthExpenses.map((e) => e.amount));
+    const monthExpensesTotal = sum(
+      monthExpenses.filter((e) => diaDoLancamento(e.date) >= primeiroDia).map((e) => e.amount)
+    );
 
     const monthCogs =
       sum(

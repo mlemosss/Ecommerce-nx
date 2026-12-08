@@ -9,6 +9,8 @@ import { TestimonialsSection } from '../components/testimonials-section';
 import { MuralDeFotos } from '../components/mural-de-fotos';
 import { getMural, getNewsletterOffer, getSettings, getTestimonials } from '../lib/api';
 import { formatPrice } from '../lib/format';
+import { descontoPercentual } from '../lib/preco';
+import { paraVitrine } from '../lib/vitrine';
 import { textoDaNewsletter } from '../lib/texto-da-newsletter';
 import type { Category, Product } from '../lib/types';
 
@@ -68,7 +70,7 @@ export default async function HomePage() {
   const ofertaDaNewsletter = await getNewsletterOffer();
   const { titulo: tituloNewsletter, frase: fraseNewsletter } = textoDaNewsletter(ofertaDaNewsletter, settings);
 
-  const featured = products.slice(0, 8);
+  const featured = paraVitrine(products).slice(0, 8);
 
   // Mesmo critério do selo de -X% no card e da página /sale: sem isso a
   // abertura poderia anunciar um desconto que a vitrine não mostra.
@@ -76,7 +78,7 @@ export default async function HomePage() {
     (p) => !p.priceRange && p.compareAtPrice && p.compareAtPrice > p.price
   );
   const biggestDiscount = onSale.reduce((max, p) => {
-    const off = Math.round((1 - p.price / (p.compareAtPrice as number)) * 100);
+    const off = descontoPercentual(p) ?? 0;
     return off > max ? off : max;
   }, 0);
 
@@ -161,7 +163,7 @@ export default async function HomePage() {
           </Link>
         </div>
 
-        <div className="mt-10 grid grid-cols-2 gap-2 sm:gap-3 md:grid-cols-3 lg:grid-cols-6">
+        <div className="mt-10 grid grid-cols-2 gap-2 sm:gap-3 md:grid-cols-4">
           {categories.map((category) => {
             // Categoria sem peça cadastrada não manda o cliente para uma vitrine
             // vazia: vai para a página "Em breve" e se anuncia como tal.
