@@ -164,9 +164,11 @@ QR aponta para
 
 ## 6. Pontos de atenção
 
-- Venda dupla da mesma unidade: como a mala não baixa estoque, a venda debita
-  com `'negativar'` (já é o comportamento quando o dinheiro entrou) e grita no
-  log. A equipe confere o negativo e avisa a cliente. Melhorar o aviso por
-  e-mail `[Dinheiro]` para estoque negativo fica como pergunta ao usuário, não
-  entra nesta entrega.
+- Venda dupla da mesma unidade: como a mala não baixa estoque, duas clientes
+  podem comprar a última unidade. Verificado em `orders.service.ts`: a criação
+  do pedido recusa quando falta saldo (409), mas o pagamento já confirmado
+  debita a quantidade inteira, deixa o saldo negativo e registra
+  `VENDA ACIMA DO ESTOQUE` só no log (sem e-mail à equipe). Esse log não é
+  visto por quem não abre a Vercel; **item do plano:** mandar esse caso pelo
+  `sendMoneyAlert` (`[Dinheiro]`), já que na mala ele vai acontecer de verdade.
 - Publicar API antes da loja (seção 3).
