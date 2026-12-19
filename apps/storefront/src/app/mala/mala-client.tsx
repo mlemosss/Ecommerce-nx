@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRef, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useCart } from '../../lib/cart-context';
 import { useProducts } from '../../lib/products-context';
 import { useEstoqueAoVivo } from '../../lib/use-estoque-ao-vivo';
@@ -21,6 +21,7 @@ export function MalaClient() {
   /** O que foi enviado em "Ver peça"; `null` enquanto ela ainda está digitando. */
   const [enviado, setEnviado] = useState<string | null>(null);
   const campo = useRef<HTMLInputElement>(null);
+  const [visiveis, setVisiveis] = useState(6);
 
   const digitou = texto.trim().length > 0;
   const catalogoVazio = isLoaded && products.length === 0;
@@ -31,6 +32,13 @@ export function MalaClient() {
   // O "não achei" só aparece depois de ela enviar: "NX-0" a meio caminho não é erro.
   const naoAchou = modo === 'codigo' && enviado !== null && !achado;
   const resultados = modo === 'busca' ? buscarProdutos(produtos, texto) : [];
+
+  // Vitrine: antes de ela digitar, a tela já mostra peças (as com estoque primeiro).
+  const vitrine = useMemo(() => {
+    const comSaldo = (p: (typeof produtos)[number]) => (p.variants ?? []).some((v) => v.stock > 0);
+    return [...produtos].sort((a, b) => Number(comSaldo(b)) - Number(comSaldo(a)));
+  }, [produtos]);
+  const mostrarVitrine = !digitou && vitrine.length > 0;
 
   function trocarModo(novo: Modo) {
     setModo(novo);
@@ -115,7 +123,13 @@ export function MalaClient() {
           Não consegui atualizar o estoque agora; mostrando o último saldo.
         </p>
       )}
-      {!isLoaded && <p className="mt-4 text-sm text-ink/60">Carregando as peças…</p>}
+      {!isLoaded && (
+        <div className="mt-4 space-y-3" role="status" aria-label="Carregando as peças">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-24 animate-pulse bg-ink/10" />
+          ))}
+        </div>
+      )}
       {catalogoVazio && (
         <p role="alert" className="mt-4 text-sm font-semibold">
           Não consegui carregar as peças agora. Recarregue a página em instantes.
@@ -172,6 +186,28 @@ export function MalaClient() {
           </p>
         )}
       </div>
+
+      {mostrarVitrine && (
+        <section className="mt-6" aria-labelledby="vitrine-titulo">
+          <h2 id="vitrine-titulo" className="text-sm font-bold uppercase tracking-wide text-ink/60">
+            {modo === 'codigo' ? 'Ou escolha uma peça' : 'Peças para ver agora'}
+          </h2>
+          <div className="mt-3 space-y-4">
+            {vitrine.slice(0, visiveis).map((p) => (
+              <MalaPeca key={p.id} produto={p} reconferir={atualizar} />
+            ))}
+          </div>
+          {visiveis < vitrine.length && (
+            <button
+              type="button"
+              onClick={() => setVisiveis((n) => n + 6)}
+              className={`mt-4 min-h-12 w-full border border-ink/25 text-sm font-bold ${FOCO}`}
+            >
+              Ver mais peças
+            </button>
+          )}
+        </section>
+      )}
 
       {totalItems > 0 && (
         // `pr-24` deixa o canto livre para o botão flutuante do WhatsApp.
