@@ -125,6 +125,39 @@ export class CatalogService {
     }));
   }
 
+  private estoqueCache: { em: number; dados: { id: string; stock: number }[] } | null = null;
+  private estoqueEmVoo: Promise<{ id: string; stock: number }[]> | null = null;
+
+  /**
+   * Saldo de cada variação, e mais nada.
+   *
+   * É o que a página /mala consulta a cada ~30 s em cada aba aberta. Por isso
+   * lê só `id` e `stock` (jamais as fotos: foi leitura pesada de catálogo que
+   * estourou a cota do banco), guarda o resultado por 15 s e junta chamadas
+   * simultâneas numa consulta só — mil abas não viram mil consultas.
+   */
+  async stock() {
+    const agora = Date.now();
+    if (this.estoqueCache && agora - this.estoqueCache.em < 15_000) {
+      return this.estoqueCache.dados;
+    }
+    if (!this.estoqueEmVoo) {
+      this.estoqueEmVoo = this.prisma.productVariant
+        .findMany({
+          where: { product: { active: true } },
+          select: { id: true, stock: true },
+        })
+        .then((dados) => {
+          this.estoqueCache = { em: Date.now(), dados };
+          return dados;
+        })
+        .finally(() => {
+          this.estoqueEmVoo = null;
+        });
+    }
+    return this.estoqueEmVoo;
+  }
+
   async findAll(category?: string) {
     const products = await this.prisma.product.findMany({
       where: { active: true, ...(category ? { category } : {}) },
