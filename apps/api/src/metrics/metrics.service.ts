@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { retornoDaMala } from './mala-retorno';
 
 /**
  * Rotas longas demais são de robô ou de link quebrado, e não de gente
@@ -197,6 +198,18 @@ export class MetricsService {
     return { ok: true };
   }
 
+  /** Lança quantas malas saíram num lote e o frete de cada uma. Regravar substitui. */
+  async registrarLote(campanha: string, malas: number, custoPorMala: number) {
+    // `upsert` pelo nome da campanha, pelo mesmo motivo do gasto: corrigir o
+    // número do lote é o uso normal da tela, e somar dobraria as malas.
+    await this.prisma.malaLote.upsert({
+      where: { campanha },
+      create: { campanha, malas, custoPorMala },
+      update: { malas, custoPorMala },
+    });
+    return { ok: true };
+  }
+
   /** O que já foi lançado no período, para a tela mostrar e permitir corrigir. */
   async gastos(de: string, ate: string) {
     const lancamentos = await this.prisma.adSpend.findMany({
@@ -255,7 +268,7 @@ export class MetricsService {
     const inicioBusca = new Date(desde.getTime() - MINUTOS_ATRAS_DE_UTC * 60 * 1000);
     const fimBusca = new Date(fimDoPeriodo.getTime() + MINUTOS_ATRAS_DE_UTC * 60 * 1000);
 
-    const [linhas, pedidosBrutos, gastos] = await Promise.all([
+    const [linhas, pedidosBrutos, gastos, lotesBrutos] = await Promise.all([
       this.prisma.pageView.findMany({
         where: { dia: { gte: desde, lte: ate } },
         orderBy: [{ dia: 'asc' }],
@@ -277,6 +290,7 @@ export class MetricsService {
         },
       }),
       this.prisma.adSpend.findMany({ where: { dia: { gte: desde, lte: ate } } }),
+      this.prisma.malaLote.findMany(),
     ]);
 
     const gastoPorCanal = new Map<string, number>();
@@ -374,6 +388,26 @@ export class MetricsService {
       }
     }
 
+    // Retorno por lote de mala: o que os pedidos do QR daquela campanha
+    // renderam, no período escolhido, dividido pelas malas que saíram. As
+    // malas são o total do lote (não do período), então ao olhar um período
+    // curto o resultado por mala fica abaixo do que o lote inteiro entregará.
+    const lotes = lotesBrutos.map((l) => {
+      const vendas = [...porCampanha.values()]
+        .filter((c) => c.canal === 'Mala (QR)' && c.campanha.toLowerCase() === l.campanha)
+        .reduce((s, c) => ({ pedidos: s.pedidos + c.pedidos, receita: s.receita + c.receita }), {
+          pedidos: 0,
+          receita: 0,
+        });
+      return {
+        campanha: l.campanha,
+        malas: l.malas,
+        custoPorMala: l.custoPorMala,
+        ...vendas,
+        ...retornoDaMala(l, vendas),
+      };
+    });
+
     return {
       de: primeiroDia,
       ate: ultimoDia,
@@ -420,6 +454,7 @@ export class MetricsService {
         })
         .sort((a, b) => b.receita - a.receita || b.sessoes - a.sessoes),
       campanhas: [...porCampanha.values()].sort((a, b) => b.receita - a.receita).slice(0, 15),
+      lotes,
       porDia: [...porDia.entries()]
         .map(([dia, valores]) => ({ dia, ...valores }))
         .sort((a, b) => a.dia.localeCompare(b.dia)),
