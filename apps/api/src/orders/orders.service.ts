@@ -93,6 +93,22 @@ const REUSABLE_ASAAS_STATUSES = new Set(['PENDING', 'AWAITING_RISK_ANALYSIS']);
  */
 type FaltaDeEstoque = 'recusar' | 'zerar';
 
+/**
+ * Peça paga acima do saldo: o estoque ficou negativo e a equipe precisa saber.
+ *
+ * `moveStock` devolve a lista em vez de mandar o e-mail ele mesmo porque roda
+ * dentro de `$transaction`: e-mail ali seguraria a conexão do banco esperando
+ * a rede e, se a transação caísse depois, avisaria de uma venda que não houve.
+ * Quem chamou manda o aviso depois do commit.
+ */
+interface FaltaRegistrada {
+  produto: string;
+  cor: string;
+  tamanho: string;
+  pagas: number;
+  havia: number;
+}
+
 interface StockItem {
   productId: string;
   productName: string;
@@ -189,7 +205,8 @@ export class OrdersService {
     items: StockItem[],
     direction: 'saida' | 'entrada',
     quandoFalta: FaltaDeEstoque = 'recusar'
-  ) {
+  ): Promise<FaltaRegistrada[]> {
+    const faltas: FaltaRegistrada[] = [];
     for (const item of items) {
       const variant = await this.findVariantForItem(tx, item);
       // Sem variação correspondente (produto apagado, cor/tamanho renomeado) não
@@ -238,7 +255,18 @@ export class OrdersService {
           `pagas ${item.quantity}, havia ${variant.stock}. ` +
           `Faltam ${item.quantity - variant.stock} peças para entregar este pedido.`
       );
+      // O log sozinho não bastava: ninguém lê o log da Vercel, e a mala (que
+      // não baixa estoque) deixa duas clientes pagarem a última peça. A falta
+      // volta para quem chamou, que avisa a equipe depois do commit.
+      faltas.push({
+        produto: item.productName,
+        cor: item.color,
+        tamanho: item.size,
+        pagas: item.quantity,
+        havia: variant.stock,
+      });
     }
+    return faltas;
   }
 
   /**
@@ -350,11 +378,11 @@ export class OrdersService {
     order: { createdAt: Date; status: string; items: StockItem[] },
     nextStatus: string,
     quandoFalta: FaltaDeEstoque = 'recusar'
-  ) {
+  ): Promise<FaltaRegistrada[]> {
     const before = this.holdsStock(order, order.status);
     const after = this.holdsStock(order, nextStatus);
-    if (before === after) return;
-    await this.moveStock(tx, order.items, after ? 'saida' : 'entrada', quandoFalta);
+    if (before === after) return [];
+    return this.moveStock(tx, order.items, after ? 'saida' : 'entrada', quandoFalta);
   }
 
   /**
@@ -821,6 +849,8 @@ export class OrdersService {
       let updated = comCobranca;
 
       if (paidNow) {
+        // Preenchido dentro da transação, avisado só depois do commit.
+        let faltas: FaltaRegistrada[] = [];
         try {
           updated = await this.prisma.$transaction(async (tx) => {
             // O MESMO updateMany condicional do webhook, e não um update
@@ -846,7 +876,7 @@ export class OrdersService {
               // Cartão aprovado na hora já sai do estoque: não faz sentido
               // esperar o webhook para um pagamento que a resposta já
               // confirmou. `zerar`: o dinheiro entrou, e recusar não o devolve.
-              await this.syncStock(tx, comCobranca, 'pago', 'zerar');
+              faltas = await this.syncStock(tx, comCobranca, 'pago', 'zerar');
               // O cupom era contado só no webhook, e o webhook desiste de um
               // pedido que já está pago — então compra no cartão aprovada na
               // hora nunca gastava uso nenhum do cupom.
@@ -862,11 +892,18 @@ export class OrdersService {
           // Pagamento aprovado e escrituração falhou. O pedido NÃO é
           // cancelado: o dinheiro está na conta. Fica em "aguardando" e o
           // webhook do Asaas, que chega em seguida, refaz a baixa.
+          //
+          // A baixa foi desfeita junto com a transação, então a falta que ela
+          // tinha registrado também não existe mais. Quem avisa, se for o
+          // caso, é o webhook quando refizer a baixa.
+          faltas = [];
           this.logger.error(
             `Pedido ${order.orderNumber}: pagamento aprovado, mas a baixa falhou. ` +
               `O webhook deve corrigir. Erro: ${err}`
           );
         }
+        // `alertarEquipe` engole a falha do e-mail: não derruba a compra.
+        await this.alertarFaltas(order.orderNumber, faltas);
       }
 
       // DAQUI PARA BAIXO NADA PODE DERRUBAR A COMPRA.
@@ -1412,6 +1449,8 @@ export class OrdersService {
       return order;
     }
 
+    // Preenchido dentro da transação, avisado só depois do commit.
+    let faltas: FaltaRegistrada[] = [];
     const updated = await this.prisma.$transaction(async (tx) => {
       // Lista branca, não lista negra: só `aguardando_pagamento` vira `pago`.
       // Com `notIn`, todo status novo que alguém inventasse no futuro entrava
@@ -1431,7 +1470,7 @@ export class OrdersService {
       // "aguardando pagamento" para sempre, pago e invisível. Vender acima do
       // estoque é problema para a lojista resolver com a cliente; perder o
       // registro do pagamento não tem conserto.
-      await this.syncStock(tx, order, 'pago', 'zerar');
+      faltas = await this.syncStock(tx, order, 'pago', 'zerar');
       await this.syncCouponUsage(tx, order, 'pago');
 
       return tx.order.findUnique({ where: { id: order.id }, include: { items: true } });
@@ -1451,6 +1490,10 @@ export class OrdersService {
     // nunca saiam.
     //
     // Cada um no seu try: falhar o e-mail nao pode cancelar o Purchase.
+    //
+    // O aviso de venda acima do estoque já se isola sozinho (`alertarEquipe`
+    // nunca lança), e vem primeiro: é o que pede ação da equipe.
+    await this.alertarFaltas(order.orderNumber, faltas);
     try {
       await this.emailService.sendPaymentApproved(updated);
     } catch (err) {
@@ -1480,6 +1523,23 @@ export class OrdersService {
     } catch (erro) {
       this.logger.error(`Alerta "${titulo}" não saiu por e-mail: ${erro}`);
     }
+  }
+
+  /**
+   * Avisa a equipe das peças pagas acima do saldo. Só depois do commit da
+   * transação que debitou — ver `FaltaRegistrada`. Lista vazia não manda nada:
+   * aviso que chega toda venda vira ruído e para de ser lido.
+   */
+  private async alertarFaltas(orderNumber: string, faltas: FaltaRegistrada[]) {
+    if (faltas.length === 0) return;
+    await this.alertarEquipe(
+      `Venda acima do estoque — pedido ${orderNumber}`,
+      faltas.map(
+        (f) =>
+          `${f.produto} (${f.cor}/${f.tamanho}): pagas ${f.pagas}, havia ${f.havia}. ` +
+          `Faltam ${f.pagas - f.havia} peça(s) para entregar este pedido.`
+      )
+    );
   }
 
   /**
