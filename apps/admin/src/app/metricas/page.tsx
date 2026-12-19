@@ -35,11 +35,25 @@ interface CampanhaDoResumo {
   receita: number;
 }
 
+/** Um lote de malas (campanha do QR). `*PorMala` é nulo com zero malas: não há divisão. */
+interface LoteDoResumo {
+  campanha: string;
+  malas: number;
+  custoPorMala: number;
+  pedidos: number;
+  receita: number;
+  custoTotal: number;
+  pedidosPorMala: number | null;
+  receitaPorMala: number | null;
+  receitaMenosCusto: number;
+}
+
 interface Resumo {
   de: string;
   ate: string;
   canais: CanalDoResumo[];
   campanhas: CampanhaDoResumo[];
+  lotes: LoteDoResumo[];
   views: number;
   sessoes: number;
   pedidos: number;
@@ -95,6 +109,10 @@ export default function MetricasPage() {
   const [gastoCanal, setGastoCanal] = useState(CANAIS_COM_GASTO[0]);
   const [gastoValor, setGastoValor] = useState('');
   const [salvandoGasto, setSalvandoGasto] = useState(false);
+  const [loteCampanha, setLoteCampanha] = useState('mala-2026-12');
+  const [loteMalas, setLoteMalas] = useState('');
+  const [loteCusto, setLoteCusto] = useState('');
+  const [salvandoLote, setSalvandoLote] = useState(false);
   const [recarregar, setRecarregar] = useState(0);
 
   useEffect(() => {
@@ -127,6 +145,45 @@ export default function MetricasPage() {
       setErro('Não consegui salvar o gasto.');
     } finally {
       setSalvandoGasto(false);
+    }
+  }
+
+  /**
+   * Cadastra o lote de malas. Regravar a mesma campanha substitui os números,
+   * não soma (mesma regra do gasto: corrigir um erro de digitação não dobra o frete).
+   *
+   * A campanha segue o formato do QR (minúsculas, números, hífen); normalizamos
+   * aqui para "Mala 2026-12" não virar um lote que nenhum pedido encontra.
+   */
+  async function salvarLote(e: React.FormEvent) {
+    e.preventDefault();
+    const campanha = loteCampanha.trim().toLowerCase().replace(/\s+/g, '-');
+    const malasTexto = loteMalas.trim();
+    const custoTexto = loteCusto.trim().replace(',', '.');
+    const malas = /^\d+$/.test(malasTexto) ? Number(malasTexto) : NaN;
+    const custoPorMala = /^\d+(\.\d+)?$/.test(custoTexto) ? Number(custoTexto) : NaN;
+    if (!/^[a-z0-9-]{1,60}$/.test(campanha)) {
+      setErro('A campanha só aceita minúsculas, números e hífen (ex.: mala-2026-12).');
+      return;
+    }
+    if (!Number.isInteger(malas) || !Number.isFinite(custoPorMala)) {
+      setErro('Informe a quantidade de malas e o frete por mala (números, sem negativo).');
+      return;
+    }
+
+    setSalvandoLote(true);
+    try {
+      await api.post('/metrics/malas', { campanha, malas, custoPorMala });
+      setErro('');
+      setLoteCampanha(campanha);
+      setLoteMalas('');
+      setLoteCusto('');
+      setRecarregar((n) => n + 1);
+    } catch (err) {
+      // A API explica o que recusou (limites, casas decimais); melhor que um aviso genérico.
+      setErro(err instanceof Error && err.message ? err.message : 'Não consegui salvar o lote.');
+    } finally {
+      setSalvandoLote(false);
     }
   }
 
@@ -292,7 +349,9 @@ export default function MetricasPage() {
                             className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
                               c.canal.endsWith('Ads')
                                 ? 'bg-amber-100 text-amber-800'
-                                : 'bg-black/5 text-black/60'
+                                : c.canal === 'Mala (QR)'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-black/5 text-black/60'
                             }`}
                           >
                             {c.canal}
@@ -396,6 +455,83 @@ export default function MetricasPage() {
               aconteça depois de um clique seu, então os dois contam a mesma venda e os dois contam
               a mais. Aqui cada venda tem uma origem só.
             </p>
+
+            <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-black/50">
+              Malas de provas
+            </h2>
+            <div className="card mt-3 !p-3">
+              <p className="text-xs text-black/50">
+                Informe quantas malas saíram e o frete de ida e volta de cada uma. A campanha é a
+                do QR (ex.: mala-2026-12). Salvar de novo o mesmo lote substitui os números.
+              </p>
+
+              <form onSubmit={salvarLote} className="mt-3 grid grid-cols-3 gap-2">
+                <input
+                  value={loteCampanha}
+                  onChange={(e) => setLoteCampanha(e.target.value)}
+                  aria-label="Campanha do lote"
+                  placeholder="mala-2026-12"
+                  className="input-field"
+                />
+                <input
+                  value={loteMalas}
+                  onChange={(e) => setLoteMalas(e.target.value)}
+                  inputMode="numeric"
+                  aria-label="Malas enviadas"
+                  placeholder="Malas"
+                  className="input-field"
+                />
+                <input
+                  value={loteCusto}
+                  onChange={(e) => setLoteCusto(e.target.value)}
+                  inputMode="decimal"
+                  aria-label="Frete por mala"
+                  placeholder="Frete/mala R$"
+                  className="input-field"
+                />
+                <button
+                  type="submit"
+                  disabled={salvandoLote}
+                  className="col-span-3 rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
+                >
+                  {salvandoLote ? 'Salvando...' : 'Salvar lote'}
+                </button>
+              </form>
+
+              {resumo.lotes.length === 0 ? (
+                <p className="mt-3 text-xs text-black/45">Nenhum lote cadastrado ainda.</p>
+              ) : (
+                <>
+                  <p className="mt-3 text-xs text-black/45">
+                    Pedidos e receita seguem o período escolhido; as malas são o lote inteiro.
+                  </p>
+                  <ul className="mt-2 space-y-2">
+                    {resumo.lotes.map((l) => (
+                      <li key={l.campanha} className="rounded-lg border border-black/10 p-2 text-sm">
+                        <p className="font-semibold">
+                          {l.campanha} · {l.malas} {l.malas === 1 ? 'mala' : 'malas'}
+                        </p>
+                        <p className="text-xs text-black/60">
+                          {l.pedidos === 0
+                            ? 'sem pedidos ainda'
+                            : `${l.pedidos} ${l.pedidos === 1 ? 'pedido' : 'pedidos'} · receita ${formatPrice(l.receita)}`}{' '}
+                          · frete {formatPrice(l.custoTotal)}
+                        </p>
+                        <p className="text-xs text-black/60">
+                          {l.pedidosPorMala === null || l.receitaPorMala === null
+                            ? 'Sem malas informadas: por mala —'
+                            : `${l.pedidosPorMala.toFixed(2).replace('.', ',')} pedido/mala · ${formatPrice(l.receitaPorMala)}/mala`}{' '}
+                          ·{' '}
+                          <strong className={l.receitaMenosCusto < 0 ? 'text-red-600' : 'text-emerald-700'}>
+                            resultado {formatPrice(l.receitaMenosCusto)}
+                          </strong>
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
 
             {resumo.campanhas.length > 0 && (
               <>
