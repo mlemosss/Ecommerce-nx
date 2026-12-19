@@ -126,9 +126,13 @@ export default function MetricasPage() {
   useEffect(() => {
     if (manterTela.current) {
       manterTela.current = false;
+      // Um erro antigo (ex.: de um gasto) não deve sobreviver a um lote salvo.
+      setErro('');
     } else {
       setResumo(null);
       setErro('');
+      // A confirmação do lote vale para a tela em que foi dada, não para outro período.
+      setAvisoLote('');
     }
     api
       .get<Resumo>(`/metrics/resumo?de=${de}&ate=${ate}`)
@@ -148,6 +152,7 @@ export default function MetricasPage() {
     const valor = Number(gastoValor.replace(',', '.'));
     if (!Number.isFinite(valor) || valor < 0) return;
 
+    setAvisoLote('');
     setSalvandoGasto(true);
     try {
       await api.post('/metrics/gasto', { dia: gastoDia, canal: gastoCanal, valor });
@@ -510,6 +515,7 @@ export default function MetricasPage() {
                   onChange={(e) => {
                     setLoteCampanha(e.target.value);
                     setErroLote('');
+                    setAvisoLote('');
                   }}
                   aria-label="Campanha do lote"
                   placeholder="mala-2026-12"
@@ -520,6 +526,7 @@ export default function MetricasPage() {
                   onChange={(e) => {
                     setLoteMalas(e.target.value);
                     setErroLote('');
+                    setAvisoLote('');
                   }}
                   inputMode="numeric"
                   aria-label="Malas enviadas"
@@ -531,6 +538,7 @@ export default function MetricasPage() {
                   onChange={(e) => {
                     setLoteCusto(e.target.value);
                     setErroLote('');
+                    setAvisoLote('');
                   }}
                   inputMode="decimal"
                   aria-label="Frete por mala"
