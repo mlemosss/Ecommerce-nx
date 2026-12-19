@@ -35,4 +35,19 @@ describe('classificarCanal', () => {
   it('Google Ads continua pelo gclid', () => {
     expect(classificarCanal({ gclid: 'abc', utmSource: 'instagram' })).toBe('Google Ads');
   });
+
+  it('o QR da mala é um canal próprio, e não "Outros"', () => {
+    expect(
+      classificarCanal({ utmSource: 'mala', utmMedium: 'qr', utmCampaign: 'mala-2026-12' })
+    ).toBe('Mala (QR)');
+    expect(classificarCanal({ utmSource: 'Mala' })).toBe('Mala (QR)');
+  });
+
+  it('gclid continua vencendo a mala (pago antes de orgânico)', () => {
+    expect(classificarCanal({ gclid: 'abc', utmSource: 'mala' })).toBe('Google Ads');
+  });
+
+  it('fonte que só começa com "mala" não é a mala', () => {
+    expect(classificarCanal({ utmSource: 'malabares' })).toBe('Outros');
+  });
 });

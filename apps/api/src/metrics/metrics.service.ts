@@ -45,6 +45,7 @@ export const CANAIS_ACEITOS = new Set([
   'Instagram',
   'Facebook',
   'Google',
+  'Mala (QR)',
   'Direto',
   'Outros',
 ]);
@@ -55,6 +56,7 @@ export type Canal =
   | 'Instagram'
   | 'Facebook'
   | 'Google'
+  | 'Mala (QR)'
   | 'Direto'
   | 'Outros';
 
@@ -83,6 +85,10 @@ export function classificarCanal(dados: {
   if (fonte === 'google' && pago) return 'Google Ads';
 
   if (fonte) {
+    // QR da carta da mala de provas: canal próprio. Fica aqui dentro, e não no
+    // topo, de propósito: `gclid` e anúncio do Meta já retornaram acima, e
+    // pago continua vencendo orgânico.
+    if (fonte === 'mala') return 'Mala (QR)';
     // Campanha marcada à mão que não é anúncio: link da bio, e-mail, WhatsApp.
     if (ehInstagram) return 'Instagram';
     if (ehFacebook) return 'Facebook';
