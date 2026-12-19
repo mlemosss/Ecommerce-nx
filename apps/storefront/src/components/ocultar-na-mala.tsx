@@ -12,3 +12,10 @@ export function OcultarNaMala({ children }: { children: React.ReactNode }) {
   if (caminho === '/mala' || caminho?.startsWith('/mala/')) return null;
   return <>{children}</>;
 }
+
+/** O inverso: só aparece em /mala. */
+export function SoNaMala({ children }: { children: React.ReactNode }) {
+  const caminho = usePathname();
+  if (caminho === '/mala' || caminho?.startsWith('/mala/')) return <>{children}</>;
+  return null;
+}
