@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type { MalaLote } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { retornoDaMala } from './mala-retorno';
 
 /**
  * Rotas longas demais são de robô ou de link quebrado, e não de gente
@@ -45,6 +47,7 @@ export const CANAIS_ACEITOS = new Set([
   'Instagram',
   'Facebook',
   'Google',
+  'Mala (QR)',
   'Direto',
   'Outros',
 ]);
@@ -55,6 +58,7 @@ export type Canal =
   | 'Instagram'
   | 'Facebook'
   | 'Google'
+  | 'Mala (QR)'
   | 'Direto'
   | 'Outros';
 
@@ -83,6 +87,10 @@ export function classificarCanal(dados: {
   if (fonte === 'google' && pago) return 'Google Ads';
 
   if (fonte) {
+    // QR da carta da mala de provas: canal próprio. Fica aqui dentro, e não no
+    // topo, de propósito: `gclid` e anúncio do Meta já retornaram acima, e
+    // pago continua vencendo orgânico.
+    if (fonte === 'mala') return 'Mala (QR)';
     // Campanha marcada à mão que não é anúncio: link da bio, e-mail, WhatsApp.
     if (ehInstagram) return 'Instagram';
     if (ehFacebook) return 'Facebook';
@@ -191,6 +199,18 @@ export class MetricsService {
     return { ok: true };
   }
 
+  /** Lança quantas malas saíram num lote e o frete de cada uma. Regravar substitui. */
+  async registrarLote(campanha: string, malas: number, custoPorMala: number) {
+    // `upsert` pelo nome da campanha, pelo mesmo motivo do gasto: corrigir o
+    // número do lote é o uso normal da tela, e somar dobraria as malas.
+    await this.prisma.malaLote.upsert({
+      where: { campanha },
+      create: { campanha, malas, custoPorMala },
+      update: { malas, custoPorMala },
+    });
+    return { ok: true };
+  }
+
   /** O que já foi lançado no período, para a tela mostrar e permitir corrigir. */
   async gastos(de: string, ate: string) {
     const lancamentos = await this.prisma.adSpend.findMany({
@@ -249,7 +269,7 @@ export class MetricsService {
     const inicioBusca = new Date(desde.getTime() - MINUTOS_ATRAS_DE_UTC * 60 * 1000);
     const fimBusca = new Date(fimDoPeriodo.getTime() + MINUTOS_ATRAS_DE_UTC * 60 * 1000);
 
-    const [linhas, pedidosBrutos, gastos] = await Promise.all([
+    const [linhas, pedidosBrutos, gastos, lotesBrutos] = await Promise.all([
       this.prisma.pageView.findMany({
         where: { dia: { gte: desde, lte: ate } },
         orderBy: [{ dia: 'asc' }],
@@ -271,6 +291,15 @@ export class MetricsService {
         },
       }),
       this.prisma.adSpend.findMany({ where: { dia: { gte: desde, lte: ate } } }),
+      // Isolado do resto: a tabela vem de uma migration rodada à mão, e se a
+      // API subir antes dela o painel inteiro cairia por causa de um bloco
+      // secundário. Sem a tabela, só os lotes somem — e o aviso fica no log.
+      this.prisma.malaLote.findMany().catch((erro: unknown): MalaLote[] => {
+        this.logger.warn(
+          `Não consegui ler os lotes de mala: ${erro instanceof Error ? erro.message : String(erro)}`
+        );
+        return [];
+      }),
     ]);
 
     const gastoPorCanal = new Map<string, number>();
@@ -368,6 +397,36 @@ export class MetricsService {
       }
     }
 
+    // Retorno por lote de mala: o que os pedidos do QR daquela campanha
+    // renderam, no período escolhido, dividido pelas malas que saíram. As
+    // malas são o total do lote (não do período), então ao olhar um período
+    // curto o resultado por mala fica abaixo do que o lote inteiro entregará.
+    const lotes = lotesBrutos.map((l) => {
+      const vendas = [...porCampanha.values()]
+        // `trim`: a campanha vem do link e um espaço colado por engano
+        // separaria o pedido do lote dele.
+        .filter((c) => c.canal === 'Mala (QR)' && c.campanha.trim().toLowerCase() === l.campanha)
+        .reduce((s, c) => ({ pedidos: s.pedidos + c.pedidos, receita: s.receita + c.receita }), {
+          pedidos: 0,
+          receita: 0,
+        });
+      const retorno = retornoDaMala(l, vendas);
+      // Centavos aqui, na saída, e não na conta: Float soma 30.299999… e o
+      // painel mostraria lixo; arredondar no meio da conta acumularia erro.
+      const centavos = (v: number) => Math.round(v * 100) / 100;
+      return {
+        campanha: l.campanha,
+        malas: l.malas,
+        custoPorMala: l.custoPorMala,
+        pedidos: vendas.pedidos,
+        receita: centavos(vendas.receita),
+        custoTotal: centavos(retorno.custoTotal),
+        pedidosPorMala: retorno.pedidosPorMala,
+        receitaPorMala: retorno.receitaPorMala === null ? null : centavos(retorno.receitaPorMala),
+        receitaMenosCusto: centavos(retorno.receitaMenosCusto),
+      };
+    });
+
     return {
       de: primeiroDia,
       ate: ultimoDia,
@@ -414,6 +473,7 @@ export class MetricsService {
         })
         .sort((a, b) => b.receita - a.receita || b.sessoes - a.sessoes),
       campanhas: [...porCampanha.values()].sort((a, b) => b.receita - a.receita).slice(0, 15),
+      lotes,
       porDia: [...porDia.entries()]
         .map(([dia, valores]) => ({ dia, ...valores }))
         .sort((a, b) => a.dia.localeCompare(b.dia)),

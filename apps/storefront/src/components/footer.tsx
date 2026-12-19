@@ -24,7 +24,7 @@ import type { StoreSettings } from '../lib/api';
 /** Categorias com endereco proprio; as demais vivem no filtro da vitrine. */
 const CATEGORIAS_COM_PAGINA = new Set(['leggings', 'tops', 'shorts']);
 
-const IDENTIFICACAO = {
+export const IDENTIFICACAO = {
   legalName: '51.141.534 LAYANE CARDOSO MARIANO',
   cnpj: '51.141.534/0001-79',
   endereco: 'R. Tupi, 103 — Santa Cecília — São Paulo/SP — CEP 01233-001',
@@ -261,5 +261,18 @@ export function Footer({ settings }: { settings: StoreSettings }) {
         </div>
       </div>
     </footer>
+  );
+}
+
+/**
+ * Rodapé enxuto de /mala: só a identificação legal, que a loja precisa mostrar
+ * em toda página. O padding de baixo reserva o espaço da barra fixa de checkout.
+ */
+export function RodapeMinimo({ settings }: { settings: StoreSettings }) {
+  return (
+    <p className="container-page pb-[calc(6rem+env(safe-area-inset-bottom))] pt-6 text-center text-xs text-ink/60">
+      {settings.legalName || IDENTIFICACAO.legalName} · CNPJ {settings.cnpj || IDENTIFICACAO.cnpj} ·{' '}
+      {IDENTIFICACAO.endereco}
+    </p>
   );
 }

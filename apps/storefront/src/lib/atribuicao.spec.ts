@@ -23,6 +23,14 @@ describe('classificar — o mesmo critério do servidor', () => {
   it('"ig" no meio de outra palavra não é Instagram', () => {
     expect(classificar({ utmSource: 'bigcommerce' })).toBe('Outros');
   });
+
+  it('QR da mala é canal próprio', () => {
+    expect(classificar({ utmSource: 'mala', utmMedium: 'qr' })).toBe('Mala (QR)');
+  });
+
+  it('gclid continua vencendo a mala', () => {
+    expect(classificar({ gclid: 'abc', utmSource: 'mala' })).toBe('Google Ads');
+  });
 });
 
 describe('canalDaVisita — cada visita conta pelo jeito que ELA chegou', () => {
@@ -58,5 +66,10 @@ describe('canalDaVisita — cada visita conta pelo jeito que ELA chegou', () => 
   it('chegou pelo Google orgânico: o referrer decide', () => {
     visitar('/', 'https://www.google.com/');
     expect(canalDaVisita()).toBe('Google');
+  });
+
+  it('a visita que chegou pelo QR da mala conta como Mala (QR)', () => {
+    visitar('/mala?utm_source=mala&utm_medium=qr&utm_campaign=mala-2026-12');
+    expect(canalDaVisita()).toBe('Mala (QR)');
   });
 });

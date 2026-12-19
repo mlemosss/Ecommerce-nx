@@ -1,4 +1,15 @@
-import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 /**
  * O que a loja manda a cada página aberta.
@@ -20,6 +31,27 @@ export class RegistrarGastoDto {
   @IsNumber()
   @Min(0)
   valor!: number;
+}
+
+/** Um lote de malas: quantas saíram e o frete de cada uma. Regravar substitui. */
+export class RegistrarLoteDto {
+  /** A `utm_campaign` do QR daquele lote. Minúscula, número e hífen. */
+  @Matches(/^[a-z0-9-]{1,60}$/, { message: 'Campanha: só minúsculas, números e hífen (ex.: mala-2026-12).' })
+  campanha!: string;
+
+  // Teto generoso para uma loja pequena: o que ele barra é o zero a mais
+  // digitado por engano, que faria cada mala parecer render dez vezes menos.
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  malas!: number;
+
+  // Dinheiro é Float no schema (como o gasto em anúncio); duas casas porque
+  // é real e centavo, e o teto pega o valor colado no campo errado.
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(10000)
+  custoPorMala!: number;
 }
 
 export class RegistrarVisitaDto {

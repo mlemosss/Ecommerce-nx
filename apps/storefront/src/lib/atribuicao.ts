@@ -185,6 +185,9 @@ export function classificar(origem: Omit<Atribuicao, 'em'>): string {
   if (fonte === 'google' && pago) return 'Google Ads';
 
   if (fonte) {
+    // Igual ao servidor (`classificarCanal`): dentro do `if (fonte)`, depois de
+    // gclid e anúncio do Meta, para pago continuar vencendo.
+    if (fonte === 'mala') return 'Mala (QR)';
     if (ehInstagram) return 'Instagram';
     if (ehFacebook) return 'Facebook';
     if (fonte === 'google') return 'Google';

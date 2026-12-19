@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { Public } from '../auth/public.decorator';
 import { LimitePorIp } from '../common/limite-por-ip.guard';
 import { MetricsService } from './metrics.service';
-import { RegistrarGastoDto, RegistrarVisitaDto } from './dto/metrics.dto';
+import { RegistrarGastoDto, RegistrarLoteDto, RegistrarVisitaDto } from './dto/metrics.dto';
 
 @Controller('metrics')
 export class MetricsController {
@@ -42,6 +42,12 @@ export class MetricsController {
   @Post('gasto')
   registrarGasto(@Body() dto: RegistrarGastoDto) {
     return this.metrics.registrarGasto(dto.dia, dto.canal, dto.valor);
+  }
+
+  /** Lote de malas de provas (quantas saíram e o frete por mala). Só o painel autenticado. */
+  @Post('malas')
+  registrarLote(@Body() dto: RegistrarLoteDto) {
+    return this.metrics.registrarLote(dto.campanha, dto.malas, dto.custoPorMala);
   }
 
   /** O que já foi lançado, para a tela conferir e corrigir. */

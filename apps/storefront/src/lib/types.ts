@@ -18,6 +18,7 @@ export interface ProductVariant {
 export interface Product {
   id: string;
   slug: string;
+  code?: string | null;
   name: string;
   category: Category;
   price: number;

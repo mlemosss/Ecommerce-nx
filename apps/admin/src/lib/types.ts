@@ -12,6 +12,7 @@ export interface Product {
   id: string;
   name: string;
   slug: string;
+  code: string | null;
   category: string;
   description: string;
   costPrice: number;

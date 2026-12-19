@@ -26,6 +26,7 @@ export function ProductForm({ product }: ProductFormProps) {
   const isEdit = Boolean(product);
 
   const [name, setName] = useState(product?.name ?? '');
+  const [code, setCode] = useState(product?.code ?? '');
   const [category, setCategory] = useState(product?.category ?? CATEGORY_OPTIONS[0]);
   const [description, setDescription] = useState(product?.description ?? '');
   const [costPrice, setCostPrice] = useState(product?.costPrice?.toString() ?? '');
@@ -93,6 +94,7 @@ export function ProductForm({ product }: ProductFormProps) {
 
     const payload = {
       name,
+      code,
       category,
       description,
       costPrice: Number(costPrice),
@@ -145,6 +147,21 @@ export function ProductForm({ product }: ProductFormProps) {
       <div>
         <label className="mb-1 block text-sm font-semibold">Nome do produto</label>
         <input required value={name} onChange={(e) => setName(e.target.value)} className="input-field" />
+      </div>
+
+      <div>
+        <label className="mb-1 block text-sm font-semibold">Código da etiqueta</label>
+        <input
+          value={code}
+          onChange={(e) => setCode(e.target.value.toUpperCase())}
+          maxLength={20}
+          placeholder="NX-014"
+          className="input-field"
+        />
+        <p className="mt-1 text-xs text-black/45">
+          O que vai impresso na etiqueta. A cliente digita este código na página da mala. Só
+          letras, números e hífen.
+        </p>
       </div>
 
       <div>

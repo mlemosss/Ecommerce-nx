@@ -8,7 +8,8 @@ import { CookieBanner } from '../components/cookie-banner';
 import { PromoBanner } from '../components/promo-banner';
 import { Header } from '../components/header';
 import { ContadorDeVisitas } from '../components/contador-de-visitas';
-import { Footer } from '../components/footer';
+import { Footer, RodapeMinimo } from '../components/footer';
+import { OcultarNaMala, SoNaMala } from '../components/ocultar-na-mala';
 import { WhatsappButton } from '../components/whatsapp-button';
 import { JsonLd } from '../components/json-ld';
 import { organizationSchema } from '../lib/structured-data';
@@ -90,19 +91,28 @@ export default async function RootLayout({
         <ProductsProvider>
           <CustomerAuthProvider>
             <CartProvider>
-              <PromoBanner
-                text={settings.promoBannerText}
-                endsAt={settings.promoBannerEndsAt}
-                progressiveDiscount={settings.progressiveDiscount}
-              />
-              <AnnouncementBar
-                freeShippingThreshold={settings.freeShippingThreshold}
-                maxInstallments={settings.maxInstallments}
-              />
+              <OcultarNaMala>
+                <PromoBanner
+                  text={settings.promoBannerText}
+                  endsAt={settings.promoBannerEndsAt}
+                  progressiveDiscount={settings.progressiveDiscount}
+                />
+              </OcultarNaMala>
+              <OcultarNaMala>
+                <AnnouncementBar
+                  freeShippingThreshold={settings.freeShippingThreshold}
+                  maxInstallments={settings.maxInstallments}
+                />
+              </OcultarNaMala>
               <ContadorDeVisitas />
               <Header />
               <main className="flex-1">{children}</main>
-              <Footer settings={settings} />
+              <OcultarNaMala>
+                <Footer settings={settings} />
+              </OcultarNaMala>
+              <SoNaMala>
+                <RodapeMinimo settings={settings} />
+              </SoNaMala>
               <WhatsappButton phone={settings.contactWhatsapp} />
               <CookieBanner />
             </CartProvider>

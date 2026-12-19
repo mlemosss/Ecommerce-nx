@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { registerStockAlert } from '../lib/api';
 
 /**
@@ -23,6 +23,7 @@ export function StockAlertForm({
   color: string;
   size: string;
 }) {
+  const emailId = useId();
   const [email, setEmail] = useState('');
   const [estado, setEstado] = useState<'parado' | 'enviando' | 'pronto' | 'erro'>('parado');
   const [mensagem, setMensagem] = useState('');
@@ -65,11 +66,11 @@ export function StockAlertForm({
       </p>
 
       <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-        <label className="sr-only" htmlFor="stock-alert-email">
+        <label className="sr-only" htmlFor={emailId}>
           Seu e-mail
         </label>
         <input
-          id="stock-alert-email"
+          id={emailId}
           type="email"
           required
           value={email}

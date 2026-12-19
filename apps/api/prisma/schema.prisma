@@ -21,6 +21,9 @@ model Product {
   id              String            @id @default(cuid())
   name            String
   slug            String            @unique
+  /// Código curto da etiqueta (ex.: NX-014), para a cliente achar a peça na
+  /// página /mala. Opcional; sempre gravado em maiúsculas (ver product-code.ts).
+  code            String?           @unique
   category        String
   description     String            @default("")
   costPrice       Float
@@ -633,4 +636,16 @@ model NewsletterSubscriber {
 
   @@index([unsubscribedAt, step, nextSendAt])
   @@map("newsletter_subscribers")
+}
+
+/// Quantas malas de provas saíram num lote e quanto custou o frete de cada uma
+/// (ida e volta). O lote é a `utm_campaign` do QR (ex.: mala-2026-12): é por ela
+/// que o painel junta as malas enviadas com os pedidos que vieram do QR.
+model MalaLote {
+  campanha     String   @id
+  malas        Int
+  custoPorMala Float
+  atualizadoEm DateTime @updatedAt
+
+  @@map("mala_lotes")
 }
