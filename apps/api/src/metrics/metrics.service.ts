@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type { MalaLote } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { retornoDaMala } from './mala-retorno';
 
@@ -290,7 +291,15 @@ export class MetricsService {
         },
       }),
       this.prisma.adSpend.findMany({ where: { dia: { gte: desde, lte: ate } } }),
-      this.prisma.malaLote.findMany(),
+      // Isolado do resto: a tabela vem de uma migration rodada à mão, e se a
+      // API subir antes dela o painel inteiro cairia por causa de um bloco
+      // secundário. Sem a tabela, só os lotes somem — e o aviso fica no log.
+      this.prisma.malaLote.findMany().catch((erro: unknown): MalaLote[] => {
+        this.logger.warn(
+          `Não consegui ler os lotes de mala: ${erro instanceof Error ? erro.message : String(erro)}`
+        );
+        return [];
+      }),
     ]);
 
     const gastoPorCanal = new Map<string, number>();
@@ -394,17 +403,27 @@ export class MetricsService {
     // curto o resultado por mala fica abaixo do que o lote inteiro entregará.
     const lotes = lotesBrutos.map((l) => {
       const vendas = [...porCampanha.values()]
-        .filter((c) => c.canal === 'Mala (QR)' && c.campanha.toLowerCase() === l.campanha)
+        // `trim`: a campanha vem do link e um espaço colado por engano
+        // separaria o pedido do lote dele.
+        .filter((c) => c.canal === 'Mala (QR)' && c.campanha.trim().toLowerCase() === l.campanha)
         .reduce((s, c) => ({ pedidos: s.pedidos + c.pedidos, receita: s.receita + c.receita }), {
           pedidos: 0,
           receita: 0,
         });
+      const retorno = retornoDaMala(l, vendas);
+      // Centavos aqui, na saída, e não na conta: Float soma 30.299999… e o
+      // painel mostraria lixo; arredondar no meio da conta acumularia erro.
+      const centavos = (v: number) => Math.round(v * 100) / 100;
       return {
         campanha: l.campanha,
         malas: l.malas,
         custoPorMala: l.custoPorMala,
-        ...vendas,
-        ...retornoDaMala(l, vendas),
+        pedidos: vendas.pedidos,
+        receita: centavos(vendas.receita),
+        custoTotal: centavos(retorno.custoTotal),
+        pedidosPorMala: retorno.pedidosPorMala,
+        receitaPorMala: retorno.receitaPorMala === null ? null : centavos(retorno.receitaPorMala),
+        receitaMenosCusto: centavos(retorno.receitaMenosCusto),
       };
     });
 
