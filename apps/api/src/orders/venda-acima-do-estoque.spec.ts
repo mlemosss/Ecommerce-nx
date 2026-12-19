@@ -95,6 +95,22 @@ describe('venda acima do estoque avisa a equipe', () => {
     expect(alerta.linhas[0]).toMatch(/Faltam 2/);
   });
 
+  it('saldo já negativo: conta só as peças DESTE pedido (−2 e 3 pagas → faltam 3)', async () => {
+    const t = montar();
+
+    await (t.service as never as {
+      alertarFaltas: (n: string, f: unknown[]) => Promise<void>;
+    }).alertarFaltas('NX-1043', [
+      { produto: 'Legging Canelada', cor: 'Preto', tamanho: 'M', pagas: 3, havia: -2 },
+    ]);
+
+    const [alerta] = t.emailService.sendMoneyAlert.mock.calls[0] as unknown as [
+      { titulo: string; linhas: string[] },
+    ];
+    expect(alerta.linhas[0]).toMatch(/havia -2/);
+    expect(alerta.linhas[0]).toMatch(/Faltam 3 /);
+  });
+
   it('sem falta nenhuma, não manda e-mail', async () => {
     const t = montar();
 

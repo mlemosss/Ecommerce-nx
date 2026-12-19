@@ -109,6 +109,16 @@ interface FaltaRegistrada {
   havia: number;
 }
 
+/**
+ * Quantas peças faltam para entregar ESTE pedido. `pagas - havia` exagerava
+ * quando o saldo já estava negativo (outro pedido já devia peças): saldo -2 e
+ * 3 pagas davam "faltam 5", mas este pedido só deixa de receber 3 — as outras
+ * 2 são do pedido anterior, que já foi avisado.
+ */
+function pecasFaltando(pagas: number, havia: number): number {
+  return Math.min(pagas, pagas - Math.max(havia, 0));
+}
+
 interface StockItem {
   productId: string;
   productName: string;
@@ -253,7 +263,7 @@ export class OrdersService {
       this.logger.error(
         `VENDA ACIMA DO ESTOQUE: ${item.productName} (${item.color}/${item.size}) — ` +
           `pagas ${item.quantity}, havia ${variant.stock}. ` +
-          `Faltam ${item.quantity - variant.stock} peças para entregar este pedido.`
+          `Faltam ${pecasFaltando(item.quantity, variant.stock)} peças para entregar este pedido.`
       );
       // O log sozinho não bastava: ninguém lê o log da Vercel, e a mala (que
       // não baixa estoque) deixa duas clientes pagarem a última peça. A falta
@@ -1537,7 +1547,7 @@ export class OrdersService {
       faltas.map(
         (f) =>
           `${f.produto} (${f.cor}/${f.tamanho}): pagas ${f.pagas}, havia ${f.havia}. ` +
-          `Faltam ${f.pagas - f.havia} peça(s) para entregar este pedido.`
+          `Faltam ${pecasFaltando(f.pagas, f.havia)} peça(s) para entregar este pedido.`
       )
     );
   }
