@@ -21,6 +21,9 @@ model Product {
   id              String            @id @default(cuid())
   name            String
   slug            String            @unique
+  /// Código curto da etiqueta (ex.: NX-014), para a cliente achar a peça na
+  /// página /mala. Opcional; sempre gravado em maiúsculas (ver product-code.ts).
+  code            String?           @unique
   category        String
   description     String            @default("")
   costPrice       Float

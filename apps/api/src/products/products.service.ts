@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { parseProductCode } from './product-code';
 import {
   CreateProductDto,
   ReplaceCatalogDto,
@@ -110,6 +111,7 @@ export class ProductsService {
       data: {
         name: dto.name,
         slug,
+        code: parseProductCode(dto.code),
         category: dto.category,
         description: dto.description ?? '',
         costPrice: dto.costPrice,
@@ -157,6 +159,7 @@ export class ProductsService {
       where: { id },
       data: {
         ...(dto.name !== undefined ? { name: dto.name } : {}),
+        ...(dto.code !== undefined ? { code: parseProductCode(dto.code) } : {}),
         ...(dto.category !== undefined ? { category: dto.category } : {}),
         ...(dto.description !== undefined ? { description: dto.description } : {}),
         ...(dto.costPrice !== undefined ? { costPrice: dto.costPrice } : {}),

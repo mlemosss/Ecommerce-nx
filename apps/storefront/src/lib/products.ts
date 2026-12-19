@@ -34,6 +34,7 @@ const CATEGORY_GRADIENT: Record<string, [string, string]> = {
 export interface CatalogProduct {
   id: string;
   slug: string;
+  code?: string | null;
   name: string;
   category: string;
   description: string;
@@ -52,6 +53,7 @@ export function toProduct(item: CatalogProduct): Product {
   return {
     id: item.id,
     slug: item.slug,
+    code: item.code ?? null,
     name: item.name,
     category: item.category as Category,
     price: item.price,

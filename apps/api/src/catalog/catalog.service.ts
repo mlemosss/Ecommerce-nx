@@ -14,6 +14,7 @@ function toCatalogProduct(product: {
   id: string;
   name: string;
   slug: string;
+  code: string | null;
   category: string;
   description: string;
   price: number;
@@ -44,6 +45,7 @@ function toCatalogProduct(product: {
   return {
     id: product.id,
     slug: product.slug,
+    code: product.code,
     name: product.name,
     category: product.category,
     description: product.description,
@@ -71,6 +73,7 @@ const CAMPOS_DO_CATALOGO = {
   id: true,
   name: true,
   slug: true,
+  code: true,
   category: true,
   description: true,
   price: true,

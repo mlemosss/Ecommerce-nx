@@ -6,6 +6,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -35,6 +36,12 @@ export class VariantDto {
 export class CreateProductDto {
   @IsString()
   name!: string;
+
+  /** Código da etiqueta. Vazio apaga. A forma final é decidida por `parseProductCode`. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  code?: string;
 
   @IsString()
   category!: string;
@@ -75,6 +82,12 @@ export class UpdateProductDto {
   @IsOptional()
   @IsString()
   name?: string;
+
+  /** Código da etiqueta. Vazio apaga. A forma final é decidida por `parseProductCode`. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  code?: string;
 
   @IsOptional()
   @IsString()
