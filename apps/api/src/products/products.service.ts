@@ -151,15 +151,21 @@ export class ProductsService {
         ? toStoredImages(dto.images, parseImages(existing.images))
         : undefined;
 
-    if (dto.variants) {
-      await this.syncVariants(id, dto.variants);
-    }
+    // Validação pura ANTES de qualquer escrita: código inválido volta 400 sem
+    // ter gravado variação nem estoque (antes o save saía pela metade).
+    const code = dto.code !== undefined ? parseProductCode(dto.code) : undefined;
 
-    const product = await this.prisma.product.update({
+    // As escritas das variações só são montadas aqui (a Prisma não executa a
+    // promessa até o $transaction) e vão na MESMA transação do update do
+    // produto. Assim um código repetido (P2002 → 409, que só o banco detecta)
+    // desfaz também as variações, em vez de deixá-las salvas.
+    const variantOps = dto.variants ? await this.planVariantSync(id, dto.variants) : [];
+
+    const productUpdate = this.prisma.product.update({
       where: { id },
       data: {
         ...(dto.name !== undefined ? { name: dto.name } : {}),
-        ...(dto.code !== undefined ? { code: parseProductCode(dto.code) } : {}),
+        ...(code !== undefined ? { code } : {}),
         ...(dto.category !== undefined ? { category: dto.category } : {}),
         ...(dto.description !== undefined ? { description: dto.description } : {}),
         ...(dto.costPrice !== undefined ? { costPrice: dto.costPrice } : {}),
@@ -175,11 +181,17 @@ export class ProductsService {
       },
       include: { variants: true },
     });
+    // O update do produto vai por último: o `include` devolve as variações já
+    // acertadas.
+    const product: Awaited<typeof productUpdate> = variantOps.length
+      ? ((await this.prisma.$transaction([...variantOps, productUpdate])).pop() as Awaited<typeof productUpdate>)
+      : await productUpdate;
     return withParsedImages(product);
   }
 
   /**
-   * Acerta as variações do produto sem apagar e recriar.
+   * Monta (sem executar) as escritas que acertam as variações do produto,
+   * sem apagar e recriar. Quem chama roda tudo numa transação só.
    *
    * Apagar era o caminho curto, e quebrava: a variação vendida é referenciada
    * por `sale_items`, o banco recusa o delete e o painel só via "Internal
@@ -187,7 +199,7 @@ export class ProductsService {
    * variação que continua no formulário é *atualizada* (mantém o id e o
    * histórico), a nova é criada e some só a que saiu do formulário.
    */
-  private async syncVariants(
+  private async planVariantSync(
     productId: string,
     incoming: NonNullable<UpdateProductDto['variants']>
   ) {
@@ -211,7 +223,7 @@ export class ProductsService {
       );
     }
 
-    await this.prisma.$transaction([
+    return [
       ...(removed.length
         ? [this.prisma.productVariant.deleteMany({ where: { id: { in: removed.map((v) => v.id) } } })]
         : []),
@@ -240,7 +252,7 @@ export class ProductsService {
               data: { productId, ...data, stock: Math.max(0, v.stock ?? 0) },
             });
       }),
-    ]);
+    ];
   }
 
   async remove(id: string) {
