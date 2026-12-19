@@ -7,7 +7,7 @@
 // Roda contra o banco de produção, então tudo aqui é defensivo: só lê sem
 // --aplicar; com ele, grava um produto por vez e só se o código ainda estiver
 // vazio. Dá para rodar de novo quantas vezes quiser — quem já tem código fica.
-import { linhasDoPlano, planejarCodigos } from './lib/numerar-codigos.mjs';
+import { linhasDoPlano, mascararSegredos, planejarCodigos } from './lib/numerar-codigos.mjs';
 
 const AJUDA = `Uso:
   node scripts/numerar-codigos.mjs            simulação: mostra os códigos, não grava nada
@@ -41,8 +41,9 @@ if (!url) {
   process.exit(1);
 }
 
-// Mensagem de erro do Prisma às vezes cita a conexão; a URL tem a senha.
-const semSegredo = (texto) => String(texto).split(url).join('<DATABASE_URL>');
+// Mensagem de erro do Prisma às vezes cita a conexão (usuário, host); nada
+// disso sai na tela.
+const semSegredo = (texto) => mascararSegredos(texto, url);
 
 // Import só depois da checagem: --ajuda e a falta da variável funcionam
 // mesmo numa máquina sem o Prisma Client gerado.
@@ -50,6 +51,10 @@ const { PrismaClient } = await import('@prisma/client');
 const prisma = new PrismaClient();
 
 let falhas = 0;
+// Fora do try: se der erro no meio do --aplicar, o aviso final diz quantos
+// já tinham sido gravados, em vez de deixar a dona sem saber.
+let atribuidos = 0;
+let gravando = false;
 try {
   const produtos = await prisma.product.findMany({
     select: { id: true, name: true, code: true, createdAt: true },
@@ -62,9 +67,10 @@ try {
 
   if (!aplicar) {
     console.log(`Simulação: ${plano.atribuir.length} a atribuir, ${plano.mantidos.length} mantidos. Nada foi gravado.`);
-    console.log('Confira a lista acima e rode de novo com --aplicar para gravar.');
+    console.log('Confira a lista acima. Para gravar, com a DATABASE_URL ainda definida, rode:');
+    console.log('  node scripts/numerar-codigos.mjs --aplicar');
   } else {
-    let atribuidos = 0;
+    gravando = true;
     for (const a of plano.atribuir) {
       try {
         // Trava: só grava se o código ainda é o mesmo que foi lido (vazio).
@@ -95,6 +101,11 @@ try {
 } catch (erro) {
   falhas++;
   console.error(`Erro: ${semSegredo(erro?.message ?? erro)}`);
+  if (gravando) {
+    console.error(`Gravados antes do erro: ${atribuidos}. Rode de novo: quem já ganhou código fica como está.`);
+  } else {
+    console.error('O erro veio antes de qualquer gravação: nada foi gravado.');
+  }
 } finally {
   await prisma.$disconnect();
 }

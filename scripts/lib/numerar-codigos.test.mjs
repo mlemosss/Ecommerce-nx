@@ -2,7 +2,7 @@
 // Rodar: node --test scripts/lib/numerar-codigos.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canonico, linhasDoPlano, planejarCodigos } from './numerar-codigos.mjs';
+import { canonico, chaveDoCodigo, linhasDoPlano, mascararSegredos, planejarCodigos } from './numerar-codigos.mjs';
 
 const dia = (n) => new Date(Date.UTC(2026, 0, n));
 const p = (id, code, n, extra = {}) => ({ id, name: `Peça ${id}`, code, createdAt: dia(n), ...extra });
@@ -131,10 +131,80 @@ test('número gigante digitado à mão aborta em vez de gerar código inválido'
 test('linhasDoPlano lista mantidos e atribuídos com o resumo', () => {
   const plano = planejarCodigos([p('a', 'NX-002', 1), p('b', null, 2)]);
   const linhas = linhasDoPlano(plano, 2);
-  assert.match(linhas[0], /2 produtos; 1 sem código; 1 mantidos; último usado: NX-002/);
+  assert.match(linhas[0], /2 produtos; 1 a atribuir; 1 mantidos; último usado: NX-002/);
   assert.ok(linhas.some((l) => /^mantido +NX-002 +a/.test(l)));
   assert.ok(linhas.some((l) => /^atribuir +NX-003 +b/.test(l)));
   assert.match(linhasDoPlano(planejarCodigos([]), 0)[0], /último usado: nenhum/);
+});
+
+test('chaveDoCodigo espelha o da /mala: minúsculas, só letra e número, O vira zero, sem acento', () => {
+  assert.equal(chaveDoCodigo('NX-O14'), 'nx014');
+  assert.equal(chaveDoCodigo('NX014'), 'nx014');
+  assert.equal(chaveDoCodigo(' nx 014 '), 'nx014');
+  assert.equal(chaveDoCodigo('ÇÃO-1'), 'ca01');
+  assert.equal(chaveDoCodigo('---'), '');
+});
+
+test('NX014 sem hífen já mantido: a série pula o 14 e nada novo tem a mesma chave', () => {
+  const plano = planejarCodigos([p('a', 'NX014', 1), p('b', null, 2), p('c', null, 3)]);
+  assert.equal(plano.maior, 14);
+  assert.deepEqual(propostos(plano), [['b', 'NX-015'], ['c', 'NX-016']]);
+  assert.ok(plano.atribuir.every((x) => chaveDoCodigo(x.code) !== 'nx014'));
+});
+
+test('NX-O20 (letra O) já mantido: conta como 20 e o NX-020 não é proposto', () => {
+  const plano = planejarCodigos([p('a', 'NX-O20', 1), p('b', null, 2)]);
+  assert.equal(plano.maior, 20);
+  assert.deepEqual(propostos(plano), [['b', 'NX-021']]);
+});
+
+test('dois códigos mantidos com a mesma chave da cliente viram AVISO e ficam como estão', () => {
+  const plano = planejarCodigos([p('a', 'NX014', 1, { name: 'Vestido' }), p('b', 'nx-o14', 2, { name: 'Blusa' })]);
+  assert.deepEqual(plano.mantidos.map((m) => m.code), ['NX014', 'nx-o14']);
+  assert.equal(plano.avisos.length, 1);
+  assert.match(plano.avisos[0], /a, Vestido/);
+  assert.match(plano.avisos[0], /b, Blusa/);
+  assert.match(plano.avisos[0], /\/mala/);
+});
+
+test('código mantido que o admin não aceita (acento, barra, mais de 20) vira AVISO', () => {
+  const plano = planejarCodigos([
+    p('a', 'NX-ÇÃO', 1),
+    p('b', 'NX/14', 2),
+    p('c', 'X'.repeat(21), 3),
+    p('d', 'NX-001', 4),
+  ]);
+  const naoDigitaveis = plano.avisos.filter((x) => /não pode ser digitado no admin; confira a etiqueta/.test(x));
+  assert.equal(naoDigitaveis.length, 3);
+  assert.ok(naoDigitaveis.some((x) => x.includes('"NX/14"')));
+  assert.equal(plano.mantidos.length, 4);
+});
+
+test('propriedade: em lista mista, nenhuma chave da cliente se repete entre propostos e mantidos', () => {
+  const existentes = ['NX014', 'NX-O20', 'nx 3', 'NX-0007', 'NX-1-5', 'PROMO-7', 'NXO09', 'nx-o', 'NX-021A'];
+  const lista = [];
+  let n = 0;
+  for (const code of existentes) lista.push(p(`k${n}`, code, n++));
+  for (let i = 0; i < 60; i++) lista.push(p(`s${String(i).padStart(3, '0')}`, null, i % 7));
+  const plano = planejarCodigos(lista);
+  const chavesMantidas = new Set(plano.mantidos.map((m) => chaveDoCodigo(m.code)));
+  const chavesNovas = plano.atribuir.map((a) => chaveDoCodigo(a.code));
+  assert.equal(plano.atribuir.length, 60);
+  assert.equal(new Set(chavesNovas).size, 60);
+  assert.ok(chavesNovas.every((c) => !chavesMantidas.has(c)));
+  // A série reconhece o maior pela chave: NX-O20 é 20, então começa no 21.
+  assert.equal(plano.atribuir[0].code, 'NX-021');
+});
+
+test('mascararSegredos tira URL, senha, usuário e host da mensagem de erro', () => {
+  const url = 'postgresql://dona_loja:s%40nha123@ep-quiet-1.neon.tech:5432/neondb?sslmode=require';
+  const msg = `Can't reach database server at \`ep-quiet-1.neon.tech:5432\` as dona_loja (s@nha123) ${url}`;
+  const limpo = mascararSegredos(msg, url);
+  for (const segredo of ['ep-quiet-1.neon.tech', 'dona_loja', 's@nha123', 's%40nha123', url]) {
+    assert.ok(!limpo.includes(segredo), `vazou ${segredo}: ${limpo}`);
+  }
+  assert.match(limpo, /<host>:5432/);
+  assert.equal(mascararSegredos('erro qualquer', 'isto não é url'), 'erro qualquer');
 });
 
 test('não altera a lista recebida', () => {

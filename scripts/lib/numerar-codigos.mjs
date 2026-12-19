@@ -4,7 +4,9 @@
 // grava em produção só executa o que esta função decidiu.
 
 export const PREFIXO = 'NX';
-const NUMERADO = new RegExp(`^${PREFIXO}-(\\d+)$`);
+
+/** Mesmo formato que o admin aceita (product-code.ts). */
+const FORMATO = /^[A-Z0-9-]{1,20}$/;
 
 /**
  * Mesma forma canônica do apps/api/src/products/product-code.ts
@@ -19,11 +21,37 @@ export function canonico(bruto) {
   return texto || null;
 }
 
+/**
+ * Cópia exata do chaveDoCodigo de apps/storefront/src/lib/mala-busca.ts: a
+ * forma em que a cliente compara o que digitou na /mala (sem acento, sem nada
+ * que não seja letra ou número, letra O vira zero).
+ *
+ * É esta chave, e não a canônica, que decide se dois códigos colidem para quem
+ * está com a etiqueta na mão: `NX014`, `NX-O14` e `NX-014` são o mesmo código
+ * na /mala. Se a regra de lá mudar, esta tem de mudar junto.
+ */
+export function chaveDoCodigo(texto) {
+  return String(texto ?? '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/o/g, '0');
+}
+
+// A série é reconhecida pela chave, não pela grafia: assim `NX014` e `NX-O14`
+// contam como 14 e empurram a numeração para depois deles.
+const CHAVE_PREFIXO = chaveDoCodigo(PREFIXO);
+const NUMERADO = new RegExp(`^${CHAVE_PREFIXO}(\\d+)$`);
+
 function formatar(n) {
   // Três dígitos para a etiqueta ficar com cara de série (NX-001); passando
   // de 999 cresce para NX-1000 em vez de cortar ou dar a volta.
   return `${PREFIXO}-${String(n).padStart(3, '0')}`;
 }
+
+const rotulo = (p) => `"${p.code}" (${p.id}, ${p.name})`;
 
 /**
  * @param {{ id: string, name: string, code: string | null, createdAt: Date | string }[]} produtos
@@ -44,7 +72,10 @@ export function planejarCodigos(produtos) {
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 
-  const usados = new Map(); // forma canônica -> id de quem já usa
+  // Duas travas: a canônica é a do índice único do banco; a chave é a da
+  // cliente na /mala. Um código novo precisa estar livre nas duas.
+  const usados = new Set();
+  const chaves = new Map(); // chave da cliente -> primeiro produto mantido com ela
   const avisos = [];
   const mantidos = [];
   const semCodigo = [];
@@ -58,13 +89,29 @@ export function planejarCodigos(produtos) {
     }
     // Quem já tem código fica com ele, mesmo fora do padrão NX: pode estar
     // numa etiqueta impressa, e trocar o código quebraria a busca da cliente.
+    // O que estiver estranho vira aviso para a dona conferir à mão.
     mantidos.push({ id: p.id, name: p.name, code: p.code });
-    if (usados.has(code)) {
-      avisos.push(`Código ${code} aparece em mais de um produto (${usados.get(code)} e ${p.id}); confira à mão.`);
-    } else {
-      usados.set(code, p.id);
+    usados.add(code);
+
+    if (!FORMATO.test(code)) {
+      avisos.push(`O código ${rotulo(p)} não pode ser digitado no admin; confira a etiqueta.`);
     }
-    const r = NUMERADO.exec(code);
+
+    const chave = chaveDoCodigo(code);
+    if (!chave) {
+      avisos.push(`O código ${rotulo(p)} não tem letra nem número; a cliente não acha a peça na /mala.`);
+      continue;
+    }
+    const outro = chaves.get(chave);
+    if (outro) {
+      avisos.push(
+        `Os códigos ${rotulo(outro)} e ${rotulo(p)} são o mesmo para a cliente na /mala; confira à mão.`
+      );
+    } else {
+      chaves.set(chave, p);
+    }
+
+    const r = NUMERADO.exec(chave);
     if (r) {
       const n = Number(r[1]);
       if (!Number.isSafeInteger(n)) {
@@ -80,12 +127,45 @@ export function planejarCodigos(produtos) {
   const atribuir = [];
   for (const p of semCodigo) {
     let code = formatar(proximo++);
-    while (usados.has(code)) code = formatar(proximo++);
-    usados.set(code, p.id);
+    while (usados.has(code) || chaves.has(chaveDoCodigo(code))) code = formatar(proximo++);
+    usados.add(code);
+    chaves.set(chaveDoCodigo(code), { id: p.id, name: p.name, code });
     atribuir.push({ id: p.id, name: p.name, code, codigoAtual: p.code ?? null });
   }
 
   return { atribuir, mantidos, maior, avisos };
+}
+
+/**
+ * Tira de um texto de erro tudo que identifica o banco: a URL inteira, a
+ * senha, o usuário e o host (crus e decodificados). O Prisma cita o host em
+ * "Can't reach database server at ..."; isso vai parar em print de tela.
+ * Pedaços curtos demais (menos de 3 letras) não são trocados, para não
+ * picotar a mensagem inteira por causa de um usuário "a".
+ */
+export function mascararSegredos(texto, url) {
+  let saida = String(texto);
+  const trocar = (pedaco, marca) => {
+    if (pedaco && pedaco.length >= 3) saida = saida.split(pedaco).join(marca);
+  };
+  trocar(url, '<DATABASE_URL>');
+  let u = null;
+  try {
+    u = new URL(url);
+  } catch {
+    return saida;
+  }
+  const decod = (s) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  for (const s of [u.password, decod(u.password)]) trocar(s, '<senha>');
+  for (const s of [u.username, decod(u.username)]) trocar(s, '<usuario>');
+  trocar(u.hostname, '<host>');
+  return saida;
 }
 
 /**
@@ -94,7 +174,7 @@ export function planejarCodigos(produtos) {
  */
 export function linhasDoPlano(plano, total) {
   const linhas = [
-    `${total} produtos; ${plano.atribuir.length} sem código; ${plano.mantidos.length} mantidos; ` +
+    `${total} produtos; ${plano.atribuir.length} a atribuir; ${plano.mantidos.length} mantidos; ` +
       `último usado: ${plano.maior ? formatar(plano.maior) : 'nenhum'}`,
     '',
   ];
