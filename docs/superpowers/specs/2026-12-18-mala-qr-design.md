@@ -42,6 +42,20 @@ ordem, porque o caso principal é a cliente com a peça na mão:
    → adicionar ao carrinho. Várias peças em sequência.
 2. **Buscar outra peça ou tamanho:** busca livre.
 
+Decisões de UX (revisão de 18/12/2026):
+
+- No modo "Fiquei com uma peça" nada vem pré-selecionado: a cliente marca a
+  cor e o tamanho da etiqueta; sem as duas escolhas o botão fica desabilitado.
+- "Não achei esse código" só aparece depois de ela enviar ("Ver peça"), nunca
+  enquanto digita.
+- Depois de adicionar, uma barra fixa "Finalizar compra (N)" leva ao checkout;
+  quantidade com − e +; o botão trava durante a conferência de estoque.
+- "Esgotado" sempre legível (nunca riscado nem apagado); alvos de toque de pelo
+  menos 44 px; avisos anunciados a leitores de tela.
+- Visual da própria loja (`btn-primary`, `input-field`, bordas retas).
+- O botão flutuante de WhatsApp já existe em toda a loja: a página só aponta
+  para ele.
+
 Busca (no cliente, sobre o catálogo carregado ao abrir):
 
 - Sem acento, sem diferenciar maiúsculas; termos separados por espaço valem
