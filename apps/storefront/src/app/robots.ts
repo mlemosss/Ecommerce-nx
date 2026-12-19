@@ -14,7 +14,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: {
       userAgent: '*',
       allow: '/',
-      disallow: ['/carrinho', '/checkout', '/conta', '/pedido-confirmado'],
+      disallow: ['/carrinho', '/checkout', '/conta', '/pedido-confirmado', '/mala'],
     },
     sitemap: `${STOREFRONT_URL}/sitemap.xml`,
   };
