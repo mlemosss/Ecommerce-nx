@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { TopBar } from '../../components/top-bar';
 import { api } from '../../lib/api';
 import { formatPrice } from '../../lib/format';
@@ -53,7 +53,8 @@ interface Resumo {
   ate: string;
   canais: CanalDoResumo[];
   campanhas: CampanhaDoResumo[];
-  lotes: LoteDoResumo[];
+  /** Opcional: um admin novo pode falar com uma API que ainda não manda os lotes. */
+  lotes?: LoteDoResumo[];
   views: number;
   sessoes: number;
   pedidos: number;
@@ -113,11 +114,22 @@ export default function MetricasPage() {
   const [loteMalas, setLoteMalas] = useState('');
   const [loteCusto, setLoteCusto] = useState('');
   const [salvandoLote, setSalvandoLote] = useState(false);
+  // Erro e confirmação do lote ficam junto do formulário: o banner do topo fica
+  // fora da tela quando a lojista está preenchendo o lote.
+  const [erroLote, setErroLote] = useState('');
+  const [avisoLote, setAvisoLote] = useState('');
   const [recarregar, setRecarregar] = useState(0);
+  // Depois de salvar um lote, recarrega sem apagar a tela: apagar desmontava o
+  // formulário, jogava o scroll ao topo e escondia a confirmação.
+  const manterTela = useRef(false);
 
   useEffect(() => {
-    setResumo(null);
-    setErro('');
+    if (manterTela.current) {
+      manterTela.current = false;
+    } else {
+      setResumo(null);
+      setErro('');
+    }
     api
       .get<Resumo>(`/metrics/resumo?de=${de}&ate=${ate}`)
       .then(setResumo)
@@ -155,33 +167,60 @@ export default function MetricasPage() {
    * A campanha segue o formato do QR (minúsculas, números, hífen); normalizamos
    * aqui para "Mala 2026-12" não virar um lote que nenhum pedido encontra.
    */
+  const lotes = resumo?.lotes ?? [];
+
   async function salvarLote(e: React.FormEvent) {
     e.preventDefault();
+    setErroLote('');
+    setAvisoLote('');
     const campanha = loteCampanha.trim().toLowerCase().replace(/\s+/g, '-');
     const malasTexto = loteMalas.trim();
-    const custoTexto = loteCusto.trim().replace(',', '.');
-    const malas = /^\d+$/.test(malasTexto) ? Number(malasTexto) : NaN;
-    const custoPorMala = /^\d+(\.\d+)?$/.test(custoTexto) ? Number(custoTexto) : NaN;
+    const custoTexto = loteCusto.trim();
     if (!/^[a-z0-9-]{1,60}$/.test(campanha)) {
-      setErro('A campanha só aceita minúsculas, números e hífen (ex.: mala-2026-12).');
+      setErroLote('A campanha só aceita minúsculas, números e hífen (ex.: mala-2026-12).');
       return;
     }
-    if (!Number.isInteger(malas) || !Number.isFinite(custoPorMala)) {
-      setErro('Informe a quantidade de malas e o frete por mala (números, sem negativo).');
+    if (!/^\d+$/.test(malasTexto)) {
+      setErroLote('Informe a quantidade de malas com números inteiros, sem negativo.');
+      return;
+    }
+    const malas = Number(malasTexto);
+    if (malas > 10000) {
+      setErroLote('Máximo 10.000 malas.');
+      return;
+    }
+    if (!custoTexto) {
+      setErroLote('Informe o frete por mala, ex.: 12,50.');
+      return;
+    }
+    if (!/^\d+([.,]\d+)?$/.test(custoTexto)) {
+      setErroLote('Frete por mala inválido: use só números, ex.: 12,50.');
+      return;
+    }
+    if (!/^\d+([.,]\d{1,2})?$/.test(custoTexto)) {
+      setErroLote('Use no máximo 2 casas decimais, ex.: 12,50.');
+      return;
+    }
+    const custoPorMala = Number(custoTexto.replace(',', '.'));
+    if (custoPorMala > 10000) {
+      setErroLote('Máximo R$ 10.000,00.');
       return;
     }
 
     setSalvandoLote(true);
     try {
       await api.post('/metrics/malas', { campanha, malas, custoPorMala });
-      setErro('');
       setLoteCampanha(campanha);
       setLoteMalas('');
       setLoteCusto('');
+      setAvisoLote(
+        `Lote salvo: ${campanha} · ${malas} ${malas === 1 ? 'mala' : 'malas'} · ${formatPrice(custoPorMala)} por mala`
+      );
+      manterTela.current = true;
       setRecarregar((n) => n + 1);
     } catch (err) {
-      // A API explica o que recusou (limites, casas decimais); melhor que um aviso genérico.
-      setErro(err instanceof Error && err.message ? err.message : 'Não consegui salvar o lote.');
+      // A API explica o que recusou; melhor que um aviso genérico.
+      setErroLote(err instanceof Error && err.message ? err.message : 'Não consegui salvar o lote.');
     } finally {
       setSalvandoLote(false);
     }
@@ -468,14 +507,20 @@ export default function MetricasPage() {
               <form onSubmit={salvarLote} className="mt-3 grid grid-cols-3 gap-2">
                 <input
                   value={loteCampanha}
-                  onChange={(e) => setLoteCampanha(e.target.value)}
+                  onChange={(e) => {
+                    setLoteCampanha(e.target.value);
+                    setErroLote('');
+                  }}
                   aria-label="Campanha do lote"
                   placeholder="mala-2026-12"
                   className="input-field"
                 />
                 <input
                   value={loteMalas}
-                  onChange={(e) => setLoteMalas(e.target.value)}
+                  onChange={(e) => {
+                    setLoteMalas(e.target.value);
+                    setErroLote('');
+                  }}
                   inputMode="numeric"
                   aria-label="Malas enviadas"
                   placeholder="Malas"
@@ -483,7 +528,10 @@ export default function MetricasPage() {
                 />
                 <input
                   value={loteCusto}
-                  onChange={(e) => setLoteCusto(e.target.value)}
+                  onChange={(e) => {
+                    setLoteCusto(e.target.value);
+                    setErroLote('');
+                  }}
                   inputMode="decimal"
                   aria-label="Frete por mala"
                   placeholder="Frete/mala R$"
@@ -497,8 +545,21 @@ export default function MetricasPage() {
                   {salvandoLote ? 'Salvando...' : 'Salvar lote'}
                 </button>
               </form>
+              <p className="mt-1 text-xs text-black/45">
+                Use o mesmo nome do QR da carta (utm_campaign): mala-2026-12.
+              </p>
+              {erroLote && (
+                <p role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600">
+                  {erroLote}
+                </p>
+              )}
+              {avisoLote && (
+                <p role="status" className="mt-2 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                  {avisoLote}
+                </p>
+              )}
 
-              {resumo.lotes.length === 0 ? (
+              {lotes.length === 0 ? (
                 <p className="mt-3 text-xs text-black/45">Nenhum lote cadastrado ainda.</p>
               ) : (
                 <>
@@ -506,7 +567,7 @@ export default function MetricasPage() {
                     Pedidos e receita seguem o período escolhido; as malas são o lote inteiro.
                   </p>
                   <ul className="mt-2 space-y-2">
-                    {resumo.lotes.map((l) => (
+                    {lotes.map((l) => (
                       <li key={l.campanha} className="rounded-lg border border-black/10 p-2 text-sm">
                         <p className="font-semibold">
                           {l.campanha} · {l.malas} {l.malas === 1 ? 'mala' : 'malas'}
