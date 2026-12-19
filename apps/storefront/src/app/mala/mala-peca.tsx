@@ -15,6 +15,7 @@ import {
   stockOf,
 } from '../../lib/availability';
 import { rotuloDeEstoque } from '../../lib/mala-busca';
+import { selecaoInicial } from '../../lib/mala-selecao';
 import type { EstoqueItem } from '../../lib/estoque-ao-vivo';
 import { StockAlertForm } from '../../components/stock-alert-form';
 
@@ -27,23 +28,37 @@ export function MalaPeca({
   produto,
   reconferir,
   confirmarEtiqueta = false,
+  consulta = '',
 }: {
   produto: Product;
   /** Lê o saldo no servidor agora; devolve null se a rede falhar. */
   reconferir: () => Promise<EstoqueItem[] | null>;
   /** Modo "Fiquei com uma peça": nada pré-selecionado, a cliente marca o que está na etiqueta. */
   confirmarEtiqueta?: boolean;
+  /** Texto da busca: define com que cor e tamanho o cartão abre. */
+  consulta?: string;
 }) {
   const { addItem } = useCart();
   const padrao = defaultSelection(produto);
-  const [cor, setCor] = useState(confirmarEtiqueta ? '' : padrao.color);
-  const [tamanho, setTamanho] = useState(confirmarEtiqueta ? '' : padrao.size);
+  const inicial = confirmarEtiqueta ? { color: '', size: '' } : selecaoInicial(produto, consulta);
+  const [cor, setCor] = useState(inicial.color);
+  const [tamanho, setTamanho] = useState(inicial.size);
   const [quantidade, setQuantidade] = useState(1);
   const [enviando, setEnviando] = useState(false);
   // O estado só atualiza depois do clique; o ref trava o segundo toque que chega antes disso.
   const travado = useRef(false);
   const [aviso, setAviso] = useState('');
-  const [noCarrinho, setNoCarrinho] = useState(0);
+  /** Unidades já no carrinho a partir deste cartão, por "cor tamanho". */
+  const [noCarrinho, setNoCarrinho] = useState<Record<string, number>>({});
+  // Quando a busca muda, o cartão reabre com o que a nova busca pede.
+  const [consultaAnterior, setConsultaAnterior] = useState(consulta);
+  if (consulta !== consultaAnterior) {
+    setConsultaAnterior(consulta);
+    setCor(inicial.color);
+    setTamanho(inicial.size);
+    setQuantidade(1);
+    setAviso('');
+  }
 
   const cores = colorsForDisplay(produto);
   const tamanhos = sizesFor(produto);
@@ -65,11 +80,14 @@ export function MalaPeca({
     if (!variante || travado.current) return;
     travado.current = true;
 
+    const nome = `${cor} ${tamanho}`;
     setEnviando(true);
     try {
       // Reconfere no servidor: o saldo na tela pode ter até ~30 s.
       const itens = await reconferir();
       const doServidor = itens?.find((i) => i.id === variante.id)?.stock;
+      // Sem resposta, ou sem esta variação nela: segue o saldo da tela.
+      const semDado = doServidor === undefined;
       const disponivel = doServidor ?? variante.stock;
 
       if (disponivel < 1) {
@@ -88,15 +106,24 @@ export function MalaPeca({
 
       const qtd = Math.min(quantidade, disponivel, MAX_POR_PEDIDO);
       // Sem rede, a peça entra mesmo assim: o servidor confere no pagamento.
-      setAviso(itens === null ? 'Sem conexão. Vamos confirmar o estoque no pagamento.' : '');
+      setAviso(
+        semDado
+          ? 'Sem conexão. Vamos confirmar o estoque no pagamento.'
+          : qtd < quantidade
+            ? `Só tinha ${qtd}; adicionamos ${qtd}.`
+            : ''
+      );
+      setQuantidade(qtd);
       addItem({ productId: produto.id, size: tamanho, color: cor, quantity: qtd });
-      setNoCarrinho((n) => n + qtd);
+      setNoCarrinho((atual) => ({ ...atual, [nome]: (atual[nome] ?? 0) + qtd }));
       if (variante.id) {
         trackAddToCart(
           { variantId: variante.id, quantity: qtd, unitPrice: preco },
           `${produto.name} — ${cor} ${tamanho}`
         );
       }
+    } catch {
+      setAviso('Não consegui conferir, tente de novo.');
     } finally {
       travado.current = false;
       setEnviando(false);
@@ -128,6 +155,7 @@ export function MalaPeca({
             key={c}
             type="button"
             onClick={() => escolher(c, tamanho)}
+            disabled={enviando}
             aria-pressed={c === cor}
             className={`min-h-11 border px-4 text-sm ${FOCO} ${
               c === cor ? 'border-ink bg-ink text-white' : 'border-ink/25'
@@ -142,16 +170,26 @@ export function MalaPeca({
       <div className="mt-1 flex flex-wrap gap-2.5">
         {tamanhos.map((t) => {
           const s = cor ? stockOf(produto, cor, t) : 0;
-          const esgotado = cor !== '' && s < 1;
+          const estado = cor ? availabilityOf(produto, cor, t) : 'disponivel';
+          const esgotado = estado === 'esgotado';
+          const naoTemos = estado === 'inexistente';
+          const rotulo = naoTemos ? 'Não temos' : esgotado ? 'Esgotado' : rotuloDeEstoque(s);
           return (
             <button
               key={t}
               type="button"
               onClick={() => escolher(cor, t)}
+              disabled={enviando}
               aria-pressed={t === tamanho}
               aria-label={
                 cor
-                  ? `${t}, ${esgotado ? 'esgotado, toque para pedir aviso' : rotuloDeEstoque(s)}`
+                  ? `${t}, ${
+                      naoTemos
+                        ? 'não temos esta combinação'
+                        : esgotado
+                          ? 'esgotado, toque para pedir aviso'
+                          : rotuloDeEstoque(s)
+                    }`
                   : t
               }
               className={`min-h-12 min-w-16 border px-3 py-1 text-center ${FOCO} ${
@@ -160,8 +198,8 @@ export function MalaPeca({
             >
               <span className={`block text-base font-semibold ${esgotado ? 'line-through' : ''}`}>{t}</span>
               {cor && (
-                <span className={`block text-xs leading-tight ${esgotado ? 'font-semibold' : ''}`}>
-                  {esgotado ? 'Esgotado' : rotuloDeEstoque(s)}
+                <span className={`block text-xs leading-tight ${esgotado || naoTemos ? 'font-semibold' : ''}`}>
+                  {rotulo}
                 </span>
               )}
             </button>
@@ -171,10 +209,11 @@ export function MalaPeca({
 
       {escolheu && situacao === 'disponivel' && (
         <div className="mt-4 flex items-center gap-3">
-          <div className="flex items-center border border-ink/25" aria-label="Quantidade">
+          <div className="flex items-center border border-ink/25" role="group" aria-label="Quantidade">
             <button
               type="button"
               onClick={() => setQuantidade((q) => Math.max(1, q - 1))}
+              disabled={enviando}
               aria-label="Diminuir quantidade"
               className={`h-11 w-11 text-lg ${FOCO}`}
             >
@@ -186,6 +225,7 @@ export function MalaPeca({
             <button
               type="button"
               onClick={() => setQuantidade((q) => Math.min(maximo, q + 1))}
+              disabled={enviando}
               aria-label="Aumentar quantidade"
               className={`h-11 w-11 text-lg ${FOCO}`}
             >
@@ -204,11 +244,19 @@ export function MalaPeca({
         </button>
       )}
 
-      {escolheu && situacao !== 'disponivel' && (
+      {escolheu && situacao === 'esgotado' && (
         <div className="mt-4">
           <p className="text-sm font-semibold">Esta combinação está esgotada.</p>
           <StockAlertForm productId={produto.id} color={cor} size={tamanho} />
         </div>
+      )}
+
+      {escolheu && situacao === 'inexistente' && (
+        <p role="alert" className="mt-4 text-sm font-semibold">
+          {confirmarEtiqueta
+            ? 'Essa combinação não existe nesta peça. Confira a etiqueta.'
+            : 'Não temos essa combinação. Escolha outra cor ou tamanho.'}
+        </p>
       )}
 
       {aviso && (
@@ -216,10 +264,14 @@ export function MalaPeca({
           {aviso}
         </p>
       )}
-      {noCarrinho > 0 && (
-        <p role="status" className="mt-3 text-sm font-semibold">
-          ✓ No carrinho: {noCarrinho} un desta peça
-        </p>
+      {Object.keys(noCarrinho).length > 0 && (
+        <div role="status" className="mt-3 text-sm font-semibold">
+          {Object.entries(noCarrinho).map(([nome, n]) => (
+            <p key={nome}>
+              ✓ No carrinho: {n} un · {nome}
+            </p>
+          ))}
+        </div>
       )}
     </article>
   );

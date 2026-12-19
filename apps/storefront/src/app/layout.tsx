@@ -9,6 +9,7 @@ import { PromoBanner } from '../components/promo-banner';
 import { Header } from '../components/header';
 import { ContadorDeVisitas } from '../components/contador-de-visitas';
 import { Footer } from '../components/footer';
+import { OcultarNaMala } from '../components/ocultar-na-mala';
 import { WhatsappButton } from '../components/whatsapp-button';
 import { JsonLd } from '../components/json-ld';
 import { organizationSchema } from '../lib/structured-data';
@@ -95,14 +96,18 @@ export default async function RootLayout({
                 endsAt={settings.promoBannerEndsAt}
                 progressiveDiscount={settings.progressiveDiscount}
               />
-              <AnnouncementBar
-                freeShippingThreshold={settings.freeShippingThreshold}
-                maxInstallments={settings.maxInstallments}
-              />
+              <OcultarNaMala>
+                <AnnouncementBar
+                  freeShippingThreshold={settings.freeShippingThreshold}
+                  maxInstallments={settings.maxInstallments}
+                />
+              </OcultarNaMala>
               <ContadorDeVisitas />
               <Header />
               <main className="flex-1">{children}</main>
-              <Footer settings={settings} />
+              <OcultarNaMala>
+                <Footer settings={settings} />
+              </OcultarNaMala>
               <WhatsappButton phone={settings.contactWhatsapp} />
               <CookieBanner />
             </CartProvider>

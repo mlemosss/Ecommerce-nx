@@ -112,7 +112,7 @@ export function MalaClient() {
 
       {desatualizado && (
         <p role="status" className="mt-2 text-xs text-ink/60">
-          Atualizando o estoque… mostrando o último saldo.
+          Não consegui atualizar o estoque agora; mostrando o último saldo.
         </p>
       )}
       {!isLoaded && <p className="mt-4 text-sm text-ink/60">Carregando as peças…</p>}
@@ -163,7 +163,7 @@ export function MalaClient() {
         )}
 
         {modo === 'busca' &&
-          resultados.map((p) => <MalaPeca key={p.id} produto={p} reconferir={atualizar} />)}
+          resultados.map((p) => <MalaPeca key={p.id} produto={p} reconferir={atualizar} consulta={texto} />)}
 
         {modo === 'busca' && texto.trim().length >= 3 && resultados.length === 0 && isLoaded && (
           <p className="text-sm text-ink/60">
@@ -175,7 +175,7 @@ export function MalaClient() {
 
       {totalItems > 0 && (
         // `pr-24` deixa o canto livre para o botão flutuante do WhatsApp.
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-ink/15 bg-paper p-3 pr-24">
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-ink/15 bg-paper p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pr-24">
           <Link href="/checkout" className="btn-primary w-full">
             Finalizar compra ({totalItems})
           </Link>

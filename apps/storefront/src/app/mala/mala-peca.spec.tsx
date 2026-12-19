@@ -60,4 +60,36 @@ describe('MalaPeca', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Acabou agora'));
     expect(mockAddItem).not.toHaveBeenCalled();
   });
+
+  it('modo busca: "legging preta g" abre no tamanho pedido, esgotado, com Avise-me', () => {
+    render(<MalaPeca produto={produto} reconferir={async () => []} consulta="legging preto m" />);
+    const m = screen.getByRole('button', { name: /^M, esgotado/ });
+    expect(m.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('form avise-me')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Adicionar ao carrinho' })).toBeNull();
+  });
+
+  it('combinação que não existe: "Não temos", sem risco e sem Avise-me', () => {
+    render(<MalaPeca produto={produto} reconferir={async () => []} confirmarEtiqueta />);
+    fireEvent.click(screen.getByRole('button', { name: 'Preto' }));
+    const gg = screen.getByRole('button', { name: /^GG, não temos/ });
+    expect(gg.textContent).toContain('Não temos');
+    expect(gg.querySelector('.line-through')).toBeNull();
+    fireEvent.click(gg);
+    expect(screen.getByRole('alert').textContent).toContain('Essa combinação não existe nesta peça. Confira a etiqueta.');
+    expect(screen.queryByText('form avise-me')).toBeNull();
+  });
+
+  it('durante a conferência as escolhas ficam travadas e o aviso nomeia a variação', async () => {
+    let liberar: (v: { id: string; stock: number }[]) => void = () => undefined;
+    const reconferir = () => new Promise<{ id: string; stock: number }[]>((r) => (liberar = r));
+    render(<MalaPeca produto={produto} reconferir={reconferir} confirmarEtiqueta />);
+    fireEvent.click(screen.getByRole('button', { name: 'Preto' }));
+    fireEvent.click(screen.getByRole('button', { name: /^P, 3 disponíveis/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }));
+    expect((screen.getByRole('button', { name: /^M, esgotado/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Preto' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => liberar([{ id: 'v1', stock: 3 }]));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('1 un · Preto P'));
+  });
 });
