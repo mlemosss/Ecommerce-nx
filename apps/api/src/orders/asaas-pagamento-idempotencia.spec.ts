@@ -53,13 +53,22 @@ function montar(status: string, opcoes: { updateManyCount?: number } = {}) {
 
   const service = new OrdersService(
     prisma as never,
-    {} as never,
+    { getPayment: jest.fn(async () => ({ status: 'CONFIRMED', externalReference: 'ped-1' })) } as never,
     {} as never,
     {} as never,
     {} as never,
     emailService as never,
     {} as never,
-    metaCapi as never
+    metaCapi as never,
+    {
+      avaliar: jest.fn(async () => ({
+        tentativaId: null,
+        identidade: {},
+        motivos: [],
+      })),
+      registrarResultado: jest.fn(),
+    } as never,
+    { exigir: jest.fn(async () => undefined) } as never
   );
 
   return { service, prisma, tx, emailService, metaCapi, updateMany, variantUpdateMany };

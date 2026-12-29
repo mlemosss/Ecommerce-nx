@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailFlowService } from '../email-flow/email-flow.service';
+import { enderecoDaLoja } from '../common/endereco-da-loja';
 import {
   abandonedCartTemplate,
   AbandonedCartForEmail,
@@ -27,8 +28,6 @@ import {
 
 const RESEND_URL = 'https://api.resend.com/emails';
 const SETTINGS_ID = 'singleton';
-/** Domínio canônico da loja — o mesmo que o storefront declara na tag `canonical`. */
-const CANONICAL_STOREFRONT_URL = 'https://www.noexcusenx.com.br';
 /** Raiz pública da API, a mesma que o Meta usa. O varredor roda sem requisição. */
 const API_PUBLICA_PADRAO = 'https://noexcuse-api.vercel.app/api';
 
@@ -49,15 +48,8 @@ export class EmailService {
     return Boolean(process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim().length > 0);
   }
 
-  /**
-   * Host `.vercel.app` cai no domínio canônico. `STOREFRONT_URL` na produção
-   * ainda aponta para `no-excuse-storefront.vercel.app`, e todo link de e-mail
-   * saía por lá — um endereço que não é o da marca e que a própria loja declara
-   * como não-canônico. Trocar a variável na Vercel continua sendo o certo.
-   */
   private getStorefrontUrl(): string {
-    const configured = (process.env.STOREFRONT_URL || CANONICAL_STOREFRONT_URL).replace(/\/$/, '');
-    return /(^|\/\/)([^/]*\.)?vercel\.app$/i.test(configured) ? CANONICAL_STOREFRONT_URL : configured;
+    return enderecoDaLoja();
   }
 
   private async getSender(): Promise<{ storeName: string; fromName: string; fromAddress: string }> {

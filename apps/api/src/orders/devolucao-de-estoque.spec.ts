@@ -84,7 +84,16 @@ function montar(statusLido: string, statusNoBanco: string = statusLido) {
     {} as never,
     emailService as never,
     {} as never,
-    {} as never
+    {} as never,
+    {
+      avaliar: jest.fn(async () => ({
+        tentativaId: null,
+        identidade: {},
+        motivos: [],
+      })),
+      registrarResultado: jest.fn(),
+    } as never,
+    { exigir: jest.fn(async () => undefined) } as never
   );
 
   return {

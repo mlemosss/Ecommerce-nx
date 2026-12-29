@@ -53,6 +53,11 @@ export default async function PrivacyPage() {
               Guardamos seu e-mail e uma versão criptografada da senha, além do histórico de
               pedidos e dos produtos que você favoritou.
             </Item>
+            <Item label="Para evitar fraude no pagamento">
+              Contamos as tentativas de compra recentes por meio de códigos feitos a partir do seu
+              e-mail, CPF e endereço de internet, dos quais não é possível voltar ao dado original.
+              Eles são apagados em cerca de sete dias.
+            </Item>
             <Item label="Se você aceitar os cookies de medição">
               Dados de navegação na loja, usados para entender o que funciona e para mostrar nossos
               produtos em anúncios.
@@ -60,13 +65,17 @@ export default async function PrivacyPage() {
           </ul>
           <p className="mt-4">
             Dados do <strong>cartão de crédito</strong> não são guardados pela loja: eles são
-            enviados por conexão segura direto para a processadora de pagamentos.
+            repassados por conexão segura para a processadora de pagamentos.
           </p>
         </Section>
 
         <Section title="Com quem compartilhamos">
           <ul className="space-y-3">
-            <Item label="Asaas">Processamento dos pagamentos. Recebe nome, CPF, e-mail e telefone.</Item>
+            <Item label="Asaas">
+              Processamento dos pagamentos. Recebe nome, CPF, e-mail e telefone. No cartão, também o
+              seu endereço de internet e, quando a confirmação do banco está ativa, dados do seu
+              aparelho.
+            </Item>
             <Item label="Melhor Envio">Cotação de frete. Recebe apenas o CEP — nenhum dado seu além disso.</Item>
             <Item label="Resend">Envio dos e-mails do pedido. Recebe seu e-mail e o conteúdo da mensagem.</Item>
             <Item label="Google e Meta">
@@ -79,6 +88,11 @@ export default async function PrivacyPage() {
               cliques, rolagem e caminho percorrido — para a gente entender onde a loja atrapalha.
               O que você digita em campos de formulário é mascarado automaticamente: senha, CPF,
               endereço e cartão não são gravados.
+            </Item>
+            <Item label="Cloudflare">
+              Quando a verificação de segurança aparece no pagamento com cartão, a Cloudflare
+              recebe seu endereço de internet e dados do navegador, só para distinguir uma pessoa
+              de um programa automático.
             </Item>
             <Item label="Vercel e Neon">Hospedagem do site e do banco de dados.</Item>
           </ul>

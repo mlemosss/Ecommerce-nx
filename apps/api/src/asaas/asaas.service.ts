@@ -41,6 +41,19 @@ export interface AsaasCreditCardHolderInfo {
   mobilePhone?: string;
 }
 
+/** O aparelho de quem paga. O banco usa para decidir se pede confirmação. */
+export interface AsaasDeviceInfo {
+  colorDepth: number;
+  screenHeight: number;
+  screenWidth: number;
+  /** Em horas inteiras e com sinal: UTC-3 é -3. */
+  timeZoneOffset: number;
+  language: string;
+  userAgent: string;
+  /** Só IPv4: o Asaas recusa IPv6 aqui. */
+  remoteIp: string;
+}
+
 interface AsaasPaymentPayload {
   customer: string;
   billingType: AsaasBillingType;
@@ -55,11 +68,18 @@ interface AsaasPaymentPayload {
   creditCardHolderInfo?: AsaasCreditCardHolderInfo;
   /** O Asaas exige o IP de quem está pagando, não o do servidor. */
   remoteIp?: string;
+  /** Pede a confirmação do banco (3D Secure). Os dois vão juntos ou nenhum. */
+  threeDSecure?: { callbackUrl: string };
+  deviceInfo?: AsaasDeviceInfo;
 }
 
 interface AsaasPayment {
   id: string;
   status: string;
+  value?: number;
+  externalReference?: string | null;
+  /** Preenchida quando o banco quer que a cliente confirme a compra. */
+  threeDSecureChallengeUrl?: string | null;
   invoiceUrl: string;
   bankSlipUrl?: string;
   /**
@@ -91,7 +111,27 @@ export const ASAAS_PAID_STATUSES = new Set(['CONFIRMED', 'RECEIVED', 'RECEIVED_I
  * É o oposto de rede caída ou 5xx, em que a cobrança pode ter sido criada e o
  * cartão capturado sem a resposta chegar.
  */
-export class AsaasRecusou extends InternalServerErrorException {}
+export class AsaasRecusou extends InternalServerErrorException {
+  constructor(
+    message?: string,
+    /** O status HTTP que o Asaas devolveu: 404 e 401 pedem reações diferentes. */
+    readonly statusDoAsaas?: number,
+    readonly codigo?: string
+  ) {
+    super(message);
+  }
+
+  /**
+   * Foi o cartão que não passou? O mesmo 4xx também cobre CPF inválido e chave
+   * de API vencida, que não são teste de cartão e não podem bloquear ninguém.
+   */
+  get cartaoRecusado(): boolean {
+    return /credit_?card/i.test(this.codigo ?? '');
+  }
+}
+
+/** Consulta não pode segurar uma função serverless até o prazo dela. */
+const PRAZO_DA_CONSULTA_MS = 8000;
 
 @Injectable()
 export class AsaasService {
@@ -134,7 +174,7 @@ export class AsaasService {
     if (!res.ok) {
       const message = body?.errors?.[0]?.description || 'Erro ao comunicar com o Asaas';
       if (res.status >= 400 && res.status < 500 && res.status !== 408) {
-        throw new AsaasRecusou(message);
+        throw new AsaasRecusou(message, res.status, body?.errors?.[0]?.code);
       }
       throw new InternalServerErrorException(message);
     }
@@ -206,8 +246,20 @@ export class AsaasService {
     return this.request(`/installments/${installmentId}`, { method: 'DELETE' });
   }
 
-  getPayment(paymentId: string): Promise<AsaasPayment> {
-    return this.request<AsaasPayment>(`/payments/${paymentId}`);
+  getPayment(paymentId: string, prazoMs = PRAZO_DA_CONSULTA_MS): Promise<AsaasPayment> {
+    return this.request<AsaasPayment>(`/payments/${encodeURIComponent(paymentId)}`, {
+      signal: AbortSignal.timeout(prazoMs),
+    });
+  }
+
+  /** O parcelamento inteiro: `value` é o total da compra, não o de uma parcela. */
+  getInstallment(
+    installmentId: string,
+    prazoMs = PRAZO_DA_CONSULTA_MS
+  ): Promise<{ id: string; value: number }> {
+    return this.request(`/installments/${encodeURIComponent(installmentId)}`, {
+      signal: AbortSignal.timeout(prazoMs),
+    });
   }
 
   /**

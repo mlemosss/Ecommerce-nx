@@ -6,9 +6,23 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import { isIPv4 } from 'net';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { ASAAS_PAID_STATUSES, AsaasRecusou, AsaasService } from '../asaas/asaas.service';
+import {
+  ASAAS_PAID_STATUSES,
+  AsaasDeviceInfo,
+  AsaasRecusou,
+  AsaasService,
+} from '../asaas/asaas.service';
+import {
+  ASAAS_DEVOLVIDO,
+  LiberacaoDoPedido,
+  TOLERANCIA_DE_VALOR,
+} from '../checkout-protecao/liberacao.service';
+import { descreverMotivos, Motivo } from '../checkout-protecao/motivos';
+import { ProtecaoDoCheckout, tresDSLigado } from '../checkout-protecao/protecao.service';
+import { enderecoDaLoja } from '../common/endereco-da-loja';
 import { vencimentoDaCobranca } from './vencimento';
 import { CouponsService } from '../coupons/coupons.service';
 import { EmailService } from '../email/email.service';
@@ -152,6 +166,15 @@ const PRAZO_DE_PROCESSAMENTO_MS = 2 * 60 * 1000;
 const JA_PROCESSANDO =
   'Seu pedido já está sendo processado. Aguarde um instante antes de tentar de novo.';
 
+/** O banco não aprovou o cartão: é o que conta como recusa na proteção do checkout. */
+class CartaoRecusado extends BadRequestException {}
+
+/** O Asaas espera pouco pela resposta do webhook: consultar não pode gastar tudo. */
+const PRAZO_NO_WEBHOOK_MS = 3000;
+
+const RECONFERIR = 'reconferir:';
+const RECONFERIR_POR_MS = 3 * 24 * 60 * 60 * 1000;
+
 function onlyDigits(value: string): string {
   return value.replace(/\D/g, '');
 }
@@ -178,7 +201,9 @@ export class OrdersService {
     private readonly shipping: ShippingService,
     private readonly emailService: EmailService,
     private readonly abandonedCart: AbandonedCartService,
-    private readonly metaCapi: MetaCapiService
+    private readonly metaCapi: MetaCapiService,
+    private readonly protecao: ProtecaoDoCheckout,
+    private readonly liberacao: LiberacaoDoPedido
   ) {}
 
   findAll(query: FindOrdersQueryDto = {}) {
@@ -192,6 +217,8 @@ export class OrdersService {
     return this.prisma.order.findMany({
       where: {
         ...(query.status ? { status: query.status } : {}),
+        // Só o pago pode ser postado: nos outros não há o que revisar.
+        ...(query.revisao ? { reviewStatus: query.revisao, status: 'pago' } : {}),
         ...(query.from || query.to ? { createdAt } : {}),
         ...(q
           ? {
@@ -687,6 +714,17 @@ export class OrdersService {
 
     if (anterior.status !== 'aguardando_pagamento') return { ...resposta, paid: true };
 
+    // Ela saiu da página do banco e tocou em "Confirmar" de novo, talvez com outro
+    // cartão: a espera antiga é encerrada e a compra recomeça.
+    if (anterior.awaiting3ds) {
+      if (await this.encerrarEsperaDoBanco(anterior)) return { ...resposta, paid: true };
+      await this.prisma.order.updateMany({
+        where: { id: anterior.id, status: 'cancelado' },
+        data: { checkoutKey: null },
+      });
+      return null;
+    }
+
     const semCobranca = !anterior.asaasPaymentId;
     if (semCobranca && Date.now() - anterior.createdAt.getTime() < PRAZO_DE_PROCESSAMENTO_MS) {
       throw new ConflictException(JA_PROCESSANDO);
@@ -719,10 +757,85 @@ export class OrdersService {
     return { ...resposta, paymentUrl: anterior.asaasInvoiceUrl, pix };
   }
 
+  /**
+   * Encerra uma compra que esperava a confirmação do banco. `true` quando o banco
+   * já tinha aprovado: aí ela está paga, e não se cobra outra.
+   *
+   * A cobrança é apagada no Asaas antes de o pedido fechar. Na dúvida, lança:
+   * abrir outra com a primeira ainda viva deixaria a cliente pagar duas vezes.
+   */
+  private async encerrarEsperaDoBanco(order: {
+    id: string;
+    orderNumber: string;
+    asaasPaymentId: string | null;
+  }): Promise<boolean> {
+    let situacao: string | null = null;
+    if (order.asaasPaymentId) {
+      try {
+        situacao = (await this.asaas.getPayment(order.asaasPaymentId)).status;
+      } catch (err) {
+        // Cobrança que não existe mais não prende ninguém; Asaas mudo, sim.
+        if (!(err instanceof AsaasRecusou && err.statusDoAsaas === 404)) situacao = 'SEM_RESPOSTA';
+      }
+    }
+    if (order.asaasPaymentId && situacao && ASAAS_PAID_STATUSES.has(situacao)) {
+      await this.markPaidByAsaasPaymentId(order.asaasPaymentId, order.id, { conferido: true });
+      return true;
+    }
+    if (situacao === 'AWAITING_RISK_ANALYSIS') {
+      throw new ConflictException(
+        'Seu banco confirmou a compra anterior, e o pagamento está em análise. Não pague de novo: ' +
+          'você recebe um e-mail assim que sair o resultado.'
+      );
+    }
+    if (situacao === 'SEM_RESPOSTA' || !(await this.cancelarCobrancas(order, false))) {
+      throw new ConflictException(
+        'Seu banco ainda está respondendo sobre a compra anterior. Espere um minuto e tente de ' +
+          'novo, ou chame a gente no WhatsApp.'
+      );
+    }
+    await this.prisma.order.updateMany({
+      where: { id: order.id, status: 'aguardando_pagamento' },
+      data: { status: 'cancelado', awaiting3ds: false },
+    });
+    return false;
+  }
+
+  /**
+   * Trocou de cartão para Pix com o banco ainda aberto: a primeira compra sai de
+   * cena. Quem diz qual é ela é o navegador que a fez, pelo id do pedido: e-mail e
+   * CPF sozinhos deixariam um estranho desfazer a compra de outra pessoa.
+   */
+  private async encerrarOutraEspera(dto: CreateOrderDto) {
+    if (!dto.pedidoNoBanco) return;
+    const aberta = await this.prisma.order.findFirst({
+      where: {
+        id: dto.pedidoNoBanco,
+        awaiting3ds: true,
+        status: 'aguardando_pagamento',
+        customerEmail: { equals: dto.customerEmail, mode: 'insensitive' },
+        customerDocument: onlyDigits(dto.customerDocument),
+      },
+      select: { id: true, orderNumber: true, asaasPaymentId: true },
+    });
+    if (aberta && (await this.encerrarEsperaDoBanco(aberta))) {
+      throw new ConflictException(
+        `Seu banco acabou de aprovar a compra anterior (pedido ${aberta.orderNumber}). ` +
+          'Confira seu e-mail antes de comprar de novo.'
+      );
+    }
+  }
+
   async create(dto: CreateOrderDto, remoteIp?: string) {
     // Antes de tudo, até do cupom: o de primeira compra recusaria o reenvio.
     const repetido = dto.checkoutKey ? await this.pedidoJaEnviado(dto.checkoutKey) : null;
     if (repetido) return repetido;
+
+    // Sem o cartão, o Asaas abriria uma fatura onde qualquer cartão pode ser
+    // tentado, fora dos limites e da confirmação do banco. A loja sempre o manda.
+    if (dto.paymentMethod === 'cartao' && !dto.creditCard) {
+      throw new BadRequestException('Preencha os dados do cartão.');
+    }
 
     // Antes de gravar qualquer coisa: parcelamento acima do anunciado é recusado
     // aqui, sem deixar cliente atualizada nem pedido pela metade.
@@ -731,7 +844,72 @@ export class OrdersService {
       dto.paymentMethod,
       (await this.settings.get().catch(() => null))?.maxInstallments
     );
+    const tresDS = this.prepararTresDS(dto, remoteIp);
 
+    // Depois do reenvio e antes de gravar qualquer coisa: quem só repetiu a mesma
+    // compra não gasta tentativa, e quem foi barrado não vira cliente nem pedido.
+    const avaliacao = await this.protecao.avaliar({
+      metodo: dto.paymentMethod,
+      email: dto.customerEmail,
+      documento: dto.customerDocument,
+      ip: remoteIp,
+      captchaToken: dto.captchaToken,
+    });
+
+    try {
+      await this.encerrarOutraEspera(dto);
+      const resultado = await this.registrarECobrar(dto, remoteIp, parcelas, tresDS.deviceInfo, [
+        ...avaliacao.motivos,
+        ...tresDS.motivos,
+      ]);
+      await this.protecao.registrarResultado(avaliacao, resultado.paid ? 'aprovada' : 'pendente');
+      return resultado;
+    } catch (err) {
+      await this.protecao.registrarResultado(
+        avaliacao,
+        err instanceof CartaoRecusado ? 'recusada' : 'nao_cobrada'
+      );
+      throw err;
+    }
+  }
+
+  /**
+   * O que o Asaas precisa para pedir a confirmação do banco (3D Secure).
+   *
+   * Desligado até `ASAAS_3DS` existir, porque o Asaas só aceita depois de
+   * habilitar na conta. Ligado, o cartão não segue sem os dados do aparelho:
+   * aceitar a falta deles seria um jeito de pular a confirmação.
+   */
+  private prepararTresDS(
+    dto: CreateOrderDto,
+    remoteIp?: string
+  ): { deviceInfo?: AsaasDeviceInfo; motivos: Motivo[] } {
+    if (!tresDSLigado() || dto.paymentMethod !== 'cartao' || !dto.creditCard) {
+      return { motivos: [] };
+    }
+    if (!dto.deviceInfo) {
+      throw new BadRequestException({
+        statusCode: 400,
+        codigo: 'atualizar',
+        message:
+          'Não conseguimos preparar a confirmação do seu banco neste aparelho. Atualize a página ' +
+          'e tente de novo, ou pague com Pix.',
+      });
+    }
+    // O Asaas recusa IPv6 aqui, e a cliente não escolhe o endereço que a operadora
+    // lhe dá: a compra segue sem a confirmação, e alguém olha antes de postar.
+    const ip = (remoteIp ?? '').replace(/^::ffff:/i, '');
+    if (!isIPv4(ip)) return { motivos: ['sem_3ds'] };
+    return { deviceInfo: { ...dto.deviceInfo, remoteIp: ip }, motivos: [] };
+  }
+
+  private async registrarECobrar(
+    dto: CreateOrderDto,
+    remoteIp: string | undefined,
+    parcelas: number,
+    deviceInfo: AsaasDeviceInfo | undefined,
+    motivosDeRevisao: Motivo[]
+  ) {
     /**
      * Cadastro existente não é reescrito por quem não provou ser dono dele.
      *
@@ -867,6 +1045,10 @@ export class OrdersService {
           pickup: dto.pickup ?? false,
           metaFbp: dto.metaFbp,
           metaFbc: dto.metaFbc,
+          // Só separa para revisão: a cobrança segue, o que espera é o envio.
+          ...(motivosDeRevisao.length > 0
+            ? { reviewStatus: 'pendente', reviewReasons: motivosDeRevisao }
+            : {}),
           items: { create: items },
         },
         include: { items: true },
@@ -888,6 +1070,7 @@ export class OrdersService {
       return {
         order,
         paymentUrl: null,
+        paid: false,
         paymentWarning:
           'Pagamento online ainda não configurado. Entraremos em contato para combinar o pagamento.',
       };
@@ -939,7 +1122,14 @@ export class OrdersService {
               remoteIp,
             }
           : {}),
+        ...(deviceInfo
+          ? {
+              deviceInfo,
+              threeDSecure: { callbackUrl: this.voltaDoBanco(order) },
+            }
+          : {}),
       });
+      const challengeUrl = payment.threeDSecureChallengeUrl || null;
 
       cobrancaCriada = payment.id;
 
@@ -956,6 +1146,7 @@ export class OrdersService {
           asaasCustomerId: customer.id,
           asaasPaymentId: payment.id,
           asaasInvoiceUrl: payment.invoiceUrl,
+          ...(challengeUrl ? { awaiting3ds: true } : {}),
         },
         include: { items: true },
       });
@@ -966,6 +1157,7 @@ export class OrdersService {
       if (paidNow) {
         // Preenchido dentro da transação, avisado só depois do commit.
         let faltas: FaltaRegistrada[] = [];
+        let virouPago = false;
         try {
           updated = await this.prisma.$transaction(async (tx) => {
             // O MESMO updateMany condicional do webhook, e não um update
@@ -984,10 +1176,11 @@ export class OrdersService {
             // o outro vê `count === 0` e sai sem efeito.
             const { count } = await tx.order.updateMany({
               where: { id: order.id, status: { not: 'pago' } },
-              data: { status: 'pago' },
+              data: { status: 'pago', paidVia: 'asaas' },
             });
 
             if (count > 0) {
+              virouPago = true;
               // Cartão aprovado na hora já sai do estoque: não faz sentido
               // esperar o webhook para um pagamento que a resposta já
               // confirmou. `zerar`: o dinheiro entrou, e recusar não o devolve.
@@ -1012,6 +1205,7 @@ export class OrdersService {
           // tinha registrado também não existe mais. Quem avisa, se for o
           // caso, é o webhook quando refizer a baixa.
           faltas = [];
+          virouPago = false;
           this.logger.error(
             `Pedido ${order.orderNumber}: pagamento aprovado, mas a baixa falhou. ` +
               `O webhook deve corrigir. Erro: ${err}`
@@ -1019,6 +1213,8 @@ export class OrdersService {
         }
         // `alertarEquipe` engole a falha do e-mail: não derruba a compra.
         await this.alertarFaltas(order.orderNumber, faltas);
+        // Se o webhook chegou antes, o aviso já saiu por lá.
+        if (virouPago) await this.avisarRevisao(updated);
       }
 
       // DAQUI PARA BAIXO NADA PODE DERRUBAR A COMPRA.
@@ -1042,7 +1238,9 @@ export class OrdersService {
           // ele desiste de pedido que já está pago, e o `event_id` é o mesmo
           // número de pedido nos dois caminhos.
           await this.metaCapi.sendPurchase(updated);
-        } else {
+        } else if (!challengeUrl) {
+          // Esperando o banco não recebe este e-mail: ele leva um link para pagar,
+          // e pagar por ele e confirmar no banco seria pagar duas vezes.
           await this.emailService.sendOrderAwaitingPayment(updated);
         }
       } catch (err) {
@@ -1063,10 +1261,12 @@ export class OrdersService {
 
       return {
         order: updated,
-        paymentUrl: payment.invoiceUrl,
+        // Com o banco no meio, o link da fatura seria um jeito de pagar sem ele.
+        paymentUrl: challengeUrl ? null : payment.invoiceUrl,
         paid: paidNow,
         pix,
         paymentWarning: null,
+        challengeUrl,
       };
     } catch (err) {
       const message =
@@ -1100,6 +1300,10 @@ export class OrdersService {
             data: { status: 'cancelado' },
           });
         }
+        if (err instanceof AsaasRecusou) {
+          if (tentouCobrar && err.cartaoRecusado) throw new CartaoRecusado(message);
+          await this.avisarContaRecusada(err);
+        }
         throw new BadRequestException(message);
       }
 
@@ -1109,6 +1313,64 @@ export class OrdersService {
       await this.emailService.sendOrderAwaitingPayment(order);
       return { order, paymentUrl: null, paid: false, paymentWarning: message };
     }
+  }
+
+  /** Para onde o banco devolve a cliente depois da confirmação. */
+  private voltaDoBanco(order: { id: string; orderNumber: string; total: number }): string {
+    const params = new URLSearchParams({
+      pedido: order.orderNumber,
+      id: order.id,
+      total: order.total.toFixed(2),
+      banco: '1',
+    });
+    return `${enderecoDaLoja()}/pedido-confirmado?${params}`;
+  }
+
+  /**
+   * O Asaas recusou por causa da conta da loja, e não do cartão: chave vencida,
+   * 3D Secure ligado aqui sem estar habilitado lá. Nenhum cartão passa enquanto
+   * isso durar, e quem veria seria só a cliente.
+   */
+  private async avisarContaRecusada(err: AsaasRecusou) {
+    const daConta = [401, 403].includes(err.statusDoAsaas ?? 0) || err.codigo === 'invalid_action';
+    if (!daConta) return;
+    this.logger.error(
+      `Asaas recusou a cobrança pela conta da loja (${err.codigo}): ${err.message}`
+    );
+    await this.protecao.alertar('conta-asaas', 'O Asaas não está aceitando cartão da loja', [
+      `O Asaas recusou uma cobrança por um motivo que não é o cartão: "${err.message}".`,
+      'Enquanto isso durar, compras no cartão podem não passar. Confira a conta no Asaas e, se a ' +
+        'confirmação do banco (3D Secure) acabou de ser ligada, se ela já está habilitada lá.',
+    ]);
+  }
+
+  /** Pedido pago e separado para revisão: sem o aviso, ficaria parado sem ninguém saber. */
+  private async avisarRevisao(order: {
+    orderNumber: string;
+    customerName: string;
+    total: number;
+    reviewStatus?: string | null;
+    reviewReasons?: string[];
+  }) {
+    if (order.reviewStatus !== 'pendente') return;
+    await this.alertarEquipe(`Conferir antes de postar: pedido ${order.orderNumber}`, [
+      `O pedido ${order.orderNumber} (${order.customerName}, ${reais(order.total)}) foi pago e está ` +
+        'separado para revisão. A etiqueta só sai depois que alguém liberar.',
+      ...descreverMotivos(order.reviewReasons ?? []),
+      'Se estiver tudo certo, toque em "Liberar pedido". Se não, use "Estornar e cancelar", que ' +
+        'devolve pela própria cobrança.',
+    ]);
+  }
+
+  /** A lojista conferiu e autoriza o envio. */
+  async liberarRevisao(id: string) {
+    const { count } = await this.prisma.order.updateMany({
+      where: { id, reviewStatus: 'pendente' },
+      data: { reviewStatus: 'aprovado', reviewedAt: new Date() },
+    });
+    const order = await this.findOne(id);
+    if (count > 0) this.logger.log(`Pedido ${order.orderNumber}: revisão liberada no painel.`);
+    return order;
   }
 
   /**
@@ -1127,7 +1389,9 @@ export class OrdersService {
     const paga = cobrancas.find((p) => ASAAS_PAID_STATUSES.has(p.status));
 
     if (paga) {
-      const confirmado = await this.markPaidByAsaasPaymentId(paga.id, order.id);
+      const confirmado = await this.markPaidByAsaasPaymentId(paga.id, order.id, {
+        conferido: true,
+      });
       return {
         order: confirmado ?? order,
         paymentUrl: paga.invoiceUrl,
@@ -1169,13 +1433,13 @@ export class OrdersService {
    * um pedido cancelado ou apagado. Nunca derruba quem chamou: se o Asaas
    * falhar, a equipe é avisada para apagar à mão.
    *
-   * Devolve `true` quando não sobrou cobrança em aberto.
+   * Devolve `true` quando não sobrou cobrança em aberto. `avisar: false` é de quem
+   * ainda não fechou o pedido e vai lidar com a falha.
    */
-  private async cancelarCobrancas(order: {
-    id: string;
-    orderNumber: string;
-    asaasPaymentId: string | null;
-  }): Promise<boolean> {
+  private async cancelarCobrancas(
+    order: { id: string; orderNumber: string; asaasPaymentId: string | null },
+    avisar = true
+  ): Promise<boolean> {
     try {
       if (!this.asaas.isConfigured()) return false;
 
@@ -1196,6 +1460,7 @@ export class OrdersService {
       return !cobrancas.some((p) => ASAAS_PAID_STATUSES.has(p.status));
     } catch (err) {
       this.logger.error(`Pedido ${order.orderNumber}: cobrança não apagada no Asaas: ${err}`);
+      if (!avisar) return false;
       await this.alertarEquipe(`Cobrança ainda ativa: ${order.orderNumber}`, [
         `O pedido ${order.orderNumber} foi cancelado ou apagado, mas a cobrança no Asaas ` +
           'não pôde ser removida.',
@@ -1225,12 +1490,15 @@ export class OrdersService {
    * paga o Pix em outro aplicativo. Uma coluna, um booleano — nada mais sai
    * daqui, porque o endereço é público.
    */
-  async isPaid(id: string): Promise<{ pago: boolean }> {
+  async isPaid(id: string): Promise<{ pago: boolean; cancelado: boolean }> {
     const order = await this.prisma.order.findUnique({
       where: { id },
       select: { status: true },
     });
-    return { pago: order ? DEBITED_STATUSES.has(order.status) : false };
+    return {
+      pago: order ? DEBITED_STATUSES.has(order.status) : false,
+      cancelado: order?.status === 'cancelado',
+    };
   }
 
   async refund(id: string) {
@@ -1319,6 +1587,11 @@ export class OrdersService {
     // status anterior era "enviado" e não "pago".
     const virouPago = dto.status === 'pago' && !DEBITED_STATUSES.has(current.status);
 
+    // Antes de a peça sair: nada em revisão, e o dinheiro ainda no Asaas.
+    if (dto.status === 'enviado' && current.status !== 'enviado') {
+      await this.liberacao.exigir(current);
+    }
+
     let venceu = false;
     let updated = await this.prisma.$transaction(async (tx) => {
       /**
@@ -1342,9 +1615,12 @@ export class OrdersService {
         where: { id, status: current.status },
         data: {
           status: dto.status,
+          // Mudou à mão: ninguém mais espera o banco por este pedido.
+          awaiting3ds: false,
           ...(dto.status === 'enviado'
             ? { shippedAt: new Date(), trackingCode: dto.trackingCode }
             : {}),
+          ...(virouPago ? { paidVia: 'manual' } : {}),
         },
       });
 
@@ -1496,7 +1772,9 @@ export class OrdersService {
           where: { id: order.id, asaasPaymentId: null },
           data: { asaasPaymentId: jaPaga.id, asaasInvoiceUrl: jaPaga.invoiceUrl },
         });
-        await this.markPaidByAsaasPaymentId(jaPaga.id, order.id);
+        await this.markPaidByAsaasPaymentId(jaPaga.id, order.id, {
+          conferido: true,
+        });
         return this.prisma.order.findUniqueOrThrow({ where: { id: order.id } });
       }
 
@@ -1590,7 +1868,12 @@ export class OrdersService {
    * entrou em preparação" para quem já tinha a peça em casa e repetia o
    * Purchase na Meta fora da janela de deduplicação dela.
    */
-  async markPaidByAsaasPaymentId(asaasPaymentId: string, externalReference?: string) {
+  async markPaidByAsaasPaymentId(
+    asaasPaymentId: string,
+    externalReference?: string,
+    /** `conferido`: quem chamou acabou de ler a cobrança paga no próprio Asaas. */
+    opcoes: { conferido?: boolean } = {}
+  ) {
     // `externalReference` é o id do pedido, que a loja manda ao criar a
     // cobrança. Serve de rede: se a resposta do Asaas se perdeu e o
     // `asaasPaymentId` nunca chegou a ser gravado, o pagamento seria de um
@@ -1601,6 +1884,15 @@ export class OrdersService {
       where: { asaasPaymentId },
       include: { items: true },
     });
+    let pagouMenos = false;
+    // A cobrança que foi paga, quando não é a que o pedido guardava.
+    let outraCobranca = false;
+
+    if (order && order.status === 'aguardando_pagamento' && !opcoes.conferido) {
+      const { resposta } = await this.conferirNoAsaas(asaasPaymentId, order);
+      if (resposta === 'negado') return order;
+      pagouMenos = resposta === 'valor_menor';
+    }
 
     if (!order && externalReference) {
       // Sem `asaasPaymentId: null` no filtro, de propósito. O pedido pode já
@@ -1613,6 +1905,17 @@ export class OrdersService {
         include: { items: true },
       });
       if (order) {
+        // Antes de gravar o vínculo: a referência veio no corpo do aviso, e só o
+        // Asaas pode dizer que esta cobrança é mesmo deste pedido.
+        // Pedido já resolvido não muda por este aviso (a segunda parcela, um mês
+        // depois, cai aqui), então não há o que perguntar.
+        if (!opcoes.conferido && order.status === 'aguardando_pagamento') {
+          const { resposta, parcelado } = await this.conferirNoAsaas(asaasPaymentId, order, true);
+          if (resposta === 'negado') return order;
+          pagouMenos = resposta === 'valor_menor';
+          // Parcela do mesmo parcelamento: o vínculo com a primeira continua valendo.
+          outraCobranca = Boolean(order.asaasPaymentId) && resposta !== 'indisponivel' && !parcelado;
+        }
         this.logger.warn(
           `Pagamento ${asaasPaymentId} chegou sem vínculo; casado com o pedido ` +
             `${order.orderNumber} pelo externalReference` +
@@ -1684,7 +1987,22 @@ export class OrdersService {
       // aqui de graça — era assim que `cancelado` passava.
       const { count } = await tx.order.updateMany({
         where: { id: order.id, status: 'aguardando_pagamento' },
-        data: { status: 'pago' },
+        data: {
+          status: 'pago',
+          paidVia: 'asaas',
+          awaiting3ds: false,
+          // Estorno e conferência antes do envio olham esta cobrança, e não a que
+          // ficou em aberto.
+          ...(outraCobranca ? { asaasPaymentId } : {}),
+          // O dinheiro entrou, então o pedido é pago. Faltar parte dele é
+          // conversa com a cliente, e ela acontece antes de postar.
+          ...(pagouMenos
+            ? {
+                reviewStatus: 'pendente',
+                reviewReasons: { push: 'valor_diferente' },
+              }
+            : {}),
+        },
       });
       // Outro evento do mesmo pagamento chegou primeiro e já fez tudo.
       if (count === 0) return null;
@@ -1721,6 +2039,7 @@ export class OrdersService {
     // O aviso de venda acima do estoque já se isola sozinho (`alertarEquipe`
     // nunca lança), e vem primeiro: é o que pede ação da equipe.
     await this.alertarFaltas(order.orderNumber, faltas);
+    await this.avisarRevisao(updated);
     try {
       await this.emailService.sendPaymentApproved(updated);
     } catch (err) {
@@ -1737,6 +2056,194 @@ export class OrdersService {
       this.logger.error(`Pedido ${updated.orderNumber}: pago, mas o Purchase da Meta falhou: ${err}`);
     }
     return updated;
+  }
+
+  /**
+   * O aviso diz "pago". O Asaas confirma?
+   *
+   * O webhook é protegido por um token, e um token vaza: quem o tivesse marcaria
+   * qualquer pedido como pago. Aqui a resposta vem da API do Asaas, com a chave
+   * da loja, e não do corpo que alguém mandou.
+   *
+   * `indisponivel` deixa passar, com o token valendo como antes. Recusar faria o
+   * Asaas reenviar e, depois de falhas seguidas, parar a fila inteira — nenhum
+   * Pix seria confirmado. A conferência se repete antes de a peça sair
+   * (`LiberacaoDoPedido`), e lá sem resposta não há envio.
+   */
+  private async conferirNoAsaas(
+    paymentId: string,
+    order: { id: string; orderNumber: string; total: number },
+    exigirReferencia = false
+  ): Promise<{
+    resposta: 'ok' | 'valor_menor' | 'negado' | 'indisponivel';
+    parcelado?: boolean;
+  }> {
+    let situacao = 'NAO_ENCONTRADA';
+    try {
+      let cobranca = await this.asaas.getPayment(paymentId, PRAZO_NO_WEBHOOK_MS);
+      // O aviso pode chegar um instante antes de a consulta enxergar o pagamento.
+      if (!ASAAS_PAID_STATUSES.has(cobranca.status) && !ASAAS_DEVOLVIDO.has(cobranca.status)) {
+        await new Promise((resolve) => setTimeout(resolve, this.esperaDaConferenciaMs));
+        cobranca = await this.asaas.getPayment(paymentId, PRAZO_NO_WEBHOOK_MS);
+      }
+
+      situacao = cobranca.status;
+      const deOutroPedido = exigirReferencia && cobranca.externalReference !== order.id;
+      if (deOutroPedido) situacao = 'DE_OUTRO_PEDIDO';
+      if (!deOutroPedido && !cobranca.deleted && ASAAS_PAID_STATUSES.has(cobranca.status)) {
+        // Parcelado: a cobrança é uma parcela, e o total mora no parcelamento.
+        const valor = cobranca.installment
+          ? await this.asaas
+              .getInstallment(cobranca.installment, PRAZO_NO_WEBHOOK_MS)
+              .then((p) => p.value)
+              .catch(() => undefined)
+          : cobranca.value;
+        const menor = typeof valor === 'number' && valor < order.total - TOLERANCIA_DE_VALOR;
+        return {
+          resposta: menor ? 'valor_menor' : 'ok',
+          parcelado: Boolean(cobranca.installment),
+        };
+      }
+    } catch (err) {
+      if (!(err instanceof AsaasRecusou && err.statusDoAsaas === 404)) {
+        this.logger.warn(`Pagamento ${paymentId} não pôde ser conferido no Asaas: ${err}`);
+        return { resposta: 'indisponivel' };
+      }
+    }
+
+    this.logger.error(
+      `Aviso de pagamento ${paymentId} NÃO confirmado pelo Asaas (${situacao}). ` +
+        `O pedido ${order.orderNumber} não foi marcado como pago.`
+    );
+    await this.alertarEquipe(`Pagamento não confirmado: ${order.orderNumber}`, [
+      `Chegou um aviso de pagamento do pedido ${order.orderNumber} (${reais(order.total)}), mas a ` +
+        'consulta ao Asaas não confirma. O pedido NÃO foi marcado como pago.',
+      'Confira a cobrança no painel do Asaas. Se ela estiver mesmo paga, marque o pedido como pago.',
+    ]);
+    // O Asaas não reenvia aviso que respondemos: quem volta a perguntar somos nós.
+    if (situacao !== 'DE_OUTRO_PEDIDO') await this.agendarReconferencia(order.id, paymentId);
+    return { resposta: 'negado' };
+  }
+
+  private async agendarReconferencia(orderId: string, paymentId: string) {
+    await this.prisma.checkoutLock
+      .createMany({
+        data: [
+          {
+            key: `${RECONFERIR}${orderId}:${paymentId}`,
+            kind: 'reconferir',
+            expiresAt: new Date(Date.now() + RECONFERIR_POR_MS),
+          },
+        ],
+        skipDuplicates: true,
+      })
+      .catch((err) => this.logger.error(`Reconferência do pedido ${orderId} não agendada: ${err}`));
+  }
+
+  /**
+   * Volta a perguntar ao Asaas pelos avisos que ele não confirmou na hora. Roda
+   * com as tarefas periódicas: sem isto, um atraso de segundos do lado de lá
+   * deixaria um pedido pago em "aguardando" para sempre.
+   */
+  async reconferirPagamentos(): Promise<number> {
+    const pendentes = await this.prisma.checkoutLock.findMany({
+      where: { kind: 'reconferir', expiresAt: { gt: new Date() } },
+      take: 20,
+    });
+    let confirmados = 0;
+    for (const { key } of pendentes) {
+      const [orderId, paymentId] = key.slice(RECONFERIR.length).split(':');
+      try {
+        const order = await this.prisma.order.findUnique({
+          where: { id: orderId },
+          select: { status: true },
+        });
+        if (order?.status === 'aguardando_pagamento') {
+          const cobranca = await this.asaas.getPayment(paymentId);
+          if (!ASAAS_PAID_STATUSES.has(cobranca.status)) continue;
+          await this.markPaidByAsaasPaymentId(paymentId, orderId);
+          confirmados += 1;
+        }
+        await this.prisma.checkoutLock.deleteMany({ where: { key } });
+      } catch (err) {
+        this.logger.warn(`Pedido ${orderId}: pagamento ainda sem reconferência: ${err}`);
+      }
+    }
+    return confirmados;
+  }
+
+  /** Campo, e não constante, para o teste não esperar de verdade. */
+  private esperaDaConferenciaMs = 1500;
+
+  /**
+   * O cartão não passou, e o Asaas só avisou depois: a cliente falhou na
+   * confirmação do banco, ou a análise de risco reprovou.
+   *
+   * Desfaz o pedido só quando a tentativa acabou de verdade. Recusa na fatura do
+   * Asaas não desfaz nada: a cliente continua naquela tela, com outro cartão ou
+   * Pix à mão, e apagar a cobrança tiraria o chão dela.
+   */
+  async cartaoNaoAprovado(
+    asaasPaymentId: string,
+    aviso: { event: string; eventId?: string; externalReference?: string }
+  ) {
+    const order =
+      (await this.prisma.order.findFirst({ where: { asaasPaymentId } })) ??
+      (aviso.externalReference
+        ? await this.prisma.order.findFirst({
+            where: { id: aviso.externalReference },
+          })
+        : null);
+    if (!order) {
+      this.logger.warn(`${aviso.event} da cobrança ${asaasPaymentId}: nenhum pedido corresponde.`);
+      return null;
+    }
+
+    await this.protecao.registrarRecusaAvisada(
+      { email: order.customerEmail, documento: order.customerDocument },
+      aviso.eventId ?? `${aviso.event}:${asaasPaymentId}`
+    );
+
+    // Só a compra que nasceu no cartão: Pix e boleto continuam pagáveis na fatura.
+    const reprovado =
+      aviso.event === 'PAYMENT_REPROVED_BY_RISK_ANALYSIS' && order.paymentMethod === 'cartao';
+    if (order.status !== 'aguardando_pagamento' || !(order.awaiting3ds || reprovado)) return order;
+
+    // Quem decide é o Asaas, não a ordem em que os avisos chegaram.
+    const cobranca = await this.asaas
+      .getPayment(asaasPaymentId, PRAZO_NO_WEBHOOK_MS)
+      .catch(() => null);
+    if (!cobranca) {
+      // Sem resposta não é "não pagou": cancelar aqui podia desfazer uma compra paga.
+      await this.alertarEquipe(`Conferir no Asaas: pedido ${order.orderNumber}`, [
+        `O Asaas avisou que o cartão do pedido ${order.orderNumber} não passou, mas não respondeu ` +
+          'quando a loja foi conferir. O pedido continua aguardando pagamento.',
+        'Veja a cobrança no painel do Asaas: se não estiver paga, cancele o pedido.',
+      ]);
+      return order;
+    }
+    if (ASAAS_PAID_STATUSES.has(cobranca.status)) {
+      return this.markPaidByAsaasPaymentId(asaasPaymentId, order.id, {
+        conferido: true,
+      });
+    }
+
+    // Pedido aguardando não segura peça nem cupom: basta fechar.
+    const { count } = await this.prisma.order.updateMany({
+      where: { id: order.id, status: 'aguardando_pagamento' },
+      data: { status: 'cancelado', awaiting3ds: false },
+    });
+    if (count === 0) return order;
+    await this.cancelarCobrancas(order);
+
+    if (reprovado) {
+      await this.alertarEquipe(`Compra reprovada na análise do Asaas: ${order.orderNumber}`, [
+        `A análise de risco do Asaas reprovou o cartão do pedido ${order.orderNumber} ` +
+          `(${order.customerName}, ${reais(order.total)}). O pedido foi cancelado e nada foi cobrado.`,
+        'A cliente ainda não sabe: se a compra parecer verdadeira, ofereça o Pix.',
+      ]);
+    }
+    return order;
   }
 
   /**
@@ -1823,6 +2330,15 @@ export class OrdersService {
             ? 'Estorno no Asaas'
             : null;
       if (tipo) {
+        // Ainda não postado: segura. A peça não sai atrás de um dinheiro que voltou.
+        await this.prisma.order.updateMany({
+          where: { id: order.id, status: 'pago' },
+          data: {
+            reviewStatus: 'pendente',
+            reviewedAt: null,
+            reviewReasons: [...new Set([...(order.reviewReasons ?? []), 'pagamento_devolvido'])],
+          },
+        });
         await this.alertarEquipe(`${tipo} no pedido ${order.orderNumber}`, [
           `O Asaas avisou ${tipo.toLowerCase()} na cobrança ${asaasPaymentId}, do pedido ` +
             `${order.orderNumber} (${order.customerName}, ${reais(order.total)}).`,

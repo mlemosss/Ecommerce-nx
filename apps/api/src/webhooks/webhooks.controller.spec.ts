@@ -10,6 +10,7 @@ function montar(opcoes: { vendaPorPagamento?: boolean } = {}) {
   const orders = {
     markPaidByAsaasPaymentId: jest.fn(async () => null),
     markCancelledByAsaasPaymentId: jest.fn(async () => null),
+    cartaoNaoAprovado: jest.fn(async () => null),
   };
   const sales = {
     existsByAsaasPaymentId: jest.fn(async () => opcoes.vendaPorPagamento ?? false),
@@ -120,5 +121,31 @@ describe('WebhooksController — despacho', () => {
 
     expect(t.sales.existsByAsaasPaymentId).not.toHaveBeenCalled();
     expect(t.sales.markPaidByAsaasPaymentId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED',
+    'PAYMENT_CREDIT_CARD_THREE_D_SECURE_CHALLENGE_FAILED',
+    'PAYMENT_REPROVED_BY_RISK_ANALYSIS',
+  ])('%s avisa os pedidos, e nunca as vendas de balcao', async (evento) => {
+    const t = montar();
+    await t.receber(evento, 'cmpedido1');
+    expect(t.orders.cartaoNaoAprovado).toHaveBeenCalledWith('pay_1', {
+      event: evento,
+      eventId: undefined,
+      externalReference: 'cmpedido1',
+    });
+
+    const venda = montar();
+    await venda.receber(evento, 'sale:abc');
+    expect(venda.orders.cartaoNaoAprovado).not.toHaveBeenCalled();
+    expect(venda.sales.markCancelledByAsaasPaymentId).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, '', 'token-errado', 'token-teste2'])('token %s e recusado', async (token) => {
+    const controller = new WebhooksController({} as never, {} as never);
+    await expect(
+      controller.handleAsaas(token, { event: 'PAYMENT_CONFIRMED', payment: { id: 'pay_1' } })
+    ).rejects.toThrow(/inválido/);
   });
 });

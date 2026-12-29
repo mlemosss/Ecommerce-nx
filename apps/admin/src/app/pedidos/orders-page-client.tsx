@@ -9,6 +9,8 @@ import { mesclar, statusDeVenda } from '../../lib/vendas-rapidas';
 import { linkDeWhatsApp } from '../../lib/whatsapp';
 import type { Order, OrderStatus, Sale } from '../../lib/types';
 import { acoesDoPedido } from '../../lib/acoes-do-pedido';
+import { ProtecaoDoCheckout } from '../../components/protecao-do-checkout';
+import { motivosDaRevisao, precisaDeRevisao } from '../../lib/revisao-do-pedido';
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   aguardando_pagamento: 'Aguardando pagamento',
@@ -30,8 +32,11 @@ const PAYMENT_LABEL: Record<Order['paymentMethod'], string> = {
   boleto: 'Boleto',
 };
 
-const FILTERS: { value: OrderStatus | 'todos'; label: string }[] = [
+type Filtro = OrderStatus | 'todos' | 'revisar';
+
+const FILTERS: { value: Filtro; label: string }[] = [
   { value: 'todos', label: 'Todos' },
+  { value: 'revisar', label: 'Revisar' },
   { value: 'aguardando_pagamento', label: 'Aguardando' },
   { value: 'pago', label: 'Pagos' },
   { value: 'enviado', label: 'Enviados' },
@@ -52,7 +57,7 @@ export function OrdersPageClient() {
   const [erroVendas, setErroVendas] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<OrderStatus | 'todos'>('todos');
+  const [statusFilter, setStatusFilter] = useState<Filtro>('todos');
   const [search, setSearch] = useState('');
   const [copiado, setCopiado] = useState<string | null>(null);
 
@@ -70,6 +75,7 @@ export function OrdersPageClient() {
   // Rastreio digitado por pedido, antes de salvar.
   const [tracking, setTracking] = useState<Record<string, string>>({});
   const [emitindo, setEmitindo] = useState<string | null>(null);
+  const [erroStatus, setErroStatus] = useState<Record<string, string>>({});
   const [erroEtiqueta, setErroEtiqueta] = useState<Record<string, string>>({});
   const [saldo, setSaldo] = useState<number | null>(null);
   const [estornando, setEstornando] = useState<string | null>(null);
@@ -156,7 +162,8 @@ export function OrdersPageClient() {
   useEffect(() => {
     const handle = setTimeout(() => {
       const params = new URLSearchParams();
-      if (statusFilter !== 'todos') params.set('status', statusFilter);
+      if (statusFilter === 'revisar') params.set('revisao', 'pendente');
+      else if (statusFilter !== 'todos') params.set('status', statusFilter);
       const q = search.trim();
       if (q) params.set('q', q);
       const query = params.toString();
@@ -169,7 +176,9 @@ export function OrdersPageClient() {
         })
         .catch((e) => setError(e?.message ?? 'Não foi possível carregar os pedidos.'));
 
-      const vendas = statusDeVenda(statusFilter);
+      // Venda de balcão não passa pelo checkout, então não tem o que revisar.
+      const vendas =
+        statusFilter === 'revisar' ? { buscar: false as const } : statusDeVenda(statusFilter);
       if (vendas.buscar) {
         const vp = new URLSearchParams();
         if (vendas.status) vp.set('status', vendas.status);
@@ -447,6 +456,8 @@ export function OrdersPageClient() {
         ...prev,
         [order.id]: err instanceof Error ? err.message : 'Não consegui emitir agora.',
       }));
+      // A recusa pode ter mandado o pedido para revisão: o botão de liberar vem na lista.
+      reload();
     } finally {
       setEmitindo(null);
     }
@@ -485,13 +496,42 @@ export function OrdersPageClient() {
 
   async function updateStatus(order: Order, status: OrderStatus, trackingCode?: string) {
     setUpdatingId(order.id);
-    setError('');
+    setErroStatus((prev) => ({ ...prev, [order.id]: '' }));
     try {
       await api.patch(`/orders/${order.id}/status`, { status, trackingCode });
       reload();
     } catch (e) {
-      // Ex.: reabrir um pedido cancelado sem estoque para repor a saída.
-      setError((e as Error)?.message ?? 'Não foi possível mudar o status.');
+      // Ex.: reabrir um pedido cancelado sem estoque para repor a saída. Junto do
+      // botão, e não no alto da página: no celular o alto está longe.
+      setErroStatus((prev) => ({
+        ...prev,
+        [order.id]: (e as Error)?.message ?? 'Não foi possível mudar o status.',
+      }));
+      reload();
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
+  /** Autoriza o envio de um pedido separado para revisão. Não mexe no dinheiro. */
+  async function liberarRevisao(order: Order) {
+    const confirmado = window.confirm(
+      [
+        `Liberar o pedido ${order.orderNumber}, de ${order.customerName} (${formatPrice(order.total)})?`,
+        '',
+        'Depois disso a etiqueta pode ser gerada. Confira antes os dados da compra e, em dúvida, ' +
+          'fale com a cliente.',
+      ].join('\n')
+    );
+    if (!confirmado) return;
+
+    setUpdatingId(order.id);
+    setError('');
+    try {
+      await api.post(`/orders/${order.id}/liberar`, {});
+      reload();
+    } catch (e) {
+      setError((e as Error)?.message ?? 'Não foi possível liberar o pedido.');
     } finally {
       setUpdatingId(null);
     }
@@ -530,6 +570,8 @@ export function OrdersPageClient() {
             Dá para poucas etiquetas. Toque para adicionar crédito antes que falte.
           </a>
         )}
+
+        <ProtecaoDoCheckout />
 
         <input
           type="search"
@@ -603,6 +645,11 @@ export function OrdersPageClient() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-semibold">{formatPrice(order.total)}</span>
+                    {precisaDeRevisao(order) && (
+                      <span className="rounded-full bg-red-600 px-3 py-1 text-xs font-semibold text-white">
+                        Revisar
+                      </span>
+                    )}
                     <span
                       className={`rounded-full px-3 py-1 text-xs font-semibold ${STATUS_STYLE[order.status]}`}
                     >
@@ -613,6 +660,28 @@ export function OrdersPageClient() {
 
                 {expanded && (
                   <div className="mt-3 space-y-3 border-t border-black/10 pt-3 text-sm">
+                    {precisaDeRevisao(order) && (
+                      <div className="rounded-xl bg-red-50 px-4 py-3 text-red-700">
+                        <p className="font-semibold">Confira antes de postar</p>
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
+                          {motivosDaRevisao(order).map((motivo) => (
+                            <li key={motivo}>{motivo}</li>
+                          ))}
+                        </ul>
+                        <p className="mt-2 text-xs">
+                          A etiqueta fica travada até você liberar. Para devolver o valor, use
+                          &quot;Estornar e cancelar&quot;, que volta pela própria cobrança.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={updatingId === order.id}
+                          onClick={() => liberarRevisao(order)}
+                          className="mt-2 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                        >
+                          Liberar pedido
+                        </button>
+                      </div>
+                    )}
                     <div>
                       <p className="font-semibold">Contato</p>
                       <p className="text-black/60">{order.customerEmail}</p>
@@ -740,7 +809,11 @@ export function OrdersPageClient() {
                               <button
                                 type="button"
                                 onClick={() => gerarEtiqueta(order)}
-                                disabled={emitindo === order.id || order.status !== 'pago'}
+                                disabled={
+                                  emitindo === order.id ||
+                                  order.status !== 'pago' ||
+                                  precisaDeRevisao(order)
+                                }
                                 className="rounded-lg bg-ink px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
                               >
                                 {emitindo === order.id ? 'Emitindo...' : 'Gerar etiqueta'}
@@ -875,6 +948,12 @@ export function OrdersPageClient() {
                         Apagar
                       </button>
                     </div>
+
+                    {erroStatus[order.id] && (
+                      <p className="text-xs text-red-600" role="alert">
+                        {erroStatus[order.id]}
+                      </p>
+                    )}
 
                     {order.status === 'cancelado' && (
                       <p className="text-xs text-black/50">

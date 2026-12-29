@@ -57,7 +57,16 @@ function montar(existente: Record<string, unknown> | null) {
     {} as never,
     emailService as never,
     { markRecovered: jest.fn(async () => undefined) } as never,
-    {} as never
+    {} as never,
+    {
+      avaliar: jest.fn(async () => ({
+        tentativaId: null,
+        identidade: {},
+        motivos: [],
+      })),
+      registrarResultado: jest.fn(),
+    } as never,
+    { exigir: jest.fn(async () => undefined) } as never
   );
   service['priceItems'] = jest.fn(async () => []) as never;
   service['resolveShipping'] = jest.fn(async () => 0) as never;

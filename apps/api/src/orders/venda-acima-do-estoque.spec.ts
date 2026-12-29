@@ -16,7 +16,16 @@ function montar() {
     {} as never,
     emailService as never,
     {} as never,
-    {} as never
+    {} as never,
+    {
+      avaliar: jest.fn(async () => ({
+        tentativaId: null,
+        identidade: {},
+        motivos: [],
+      })),
+      registrarResultado: jest.fn(),
+    } as never,
+    { exigir: jest.fn(async () => undefined) } as never
   );
   return { service, emailService };
 }
@@ -178,7 +187,16 @@ describe('markPaidByAsaasPaymentId — venda acima do estoque', () => {
       {} as never,
       emailService as never,
       {} as never,
-      metaCapi as never
+      metaCapi as never,
+      {
+        avaliar: jest.fn(async () => ({
+          tentativaId: null,
+          identidade: {},
+          motivos: [],
+        })),
+        registrarResultado: jest.fn(),
+      } as never,
+      { exigir: jest.fn(async () => undefined) } as never
     );
     jest.spyOn(service['logger'], 'error').mockImplementation(() => undefined);
     return { service, emailService, metaCapi, ordem };

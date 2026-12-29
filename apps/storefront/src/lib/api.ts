@@ -2,6 +2,7 @@ import configuracoesReserva from './configuracoes-reserva.json';
 
 import { origemDoPedido } from './atribuicao';
 import { getConsent } from './cookie-consent';
+import type { DadosDoAparelho } from './protecao-do-checkout';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3333/api';
 
@@ -202,6 +203,12 @@ export interface CreateOrderInput {
     ccv: string;
   };
   installmentCount?: number;
+  /** Prova da verificação anti-robô. Só no cartão, quando ela está ligada. */
+  captchaToken?: string;
+  /** A compra deste navegador que ficou esperando o banco. */
+  pedidoNoBanco?: string;
+  /** Dados do aparelho para a confirmação do banco. Só no cartão, quando ligada. */
+  deviceInfo?: DadosDoAparelho;
 }
 
 export interface CreateOrderResult {
@@ -212,9 +219,16 @@ export interface CreateOrderResult {
   /** Pix: QR Code para pagar sem sair da loja. */
   pix?: { encodedImage: string; payload: string; expirationDate?: string } | null;
   paymentWarning: string | null;
+  /** O banco quer que a cliente confirme a compra nesta página dele. */
+  challengeUrl?: string | null;
 }
 
-export class OrderError extends Error {}
+export class OrderError extends Error {
+  /** `codigo` diz à tela o que refazer: `captcha`, `atualizar`, `limite`. */
+  constructor(message: string, readonly codigo?: string) {
+    super(message);
+  }
+}
 
 export interface TrackAbandonedCartInput {
   email: string;
@@ -279,7 +293,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-    throw new OrderError(message || 'Não foi possível registrar o pedido agora.');
+    throw new OrderError(message || 'Não foi possível registrar o pedido agora.', body?.codigo);
   }
   return res.json();
 }

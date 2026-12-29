@@ -15,6 +15,16 @@ import {
   type PixelItem,
 } from '../../lib/pixel';
 import { formatPrice } from '../../lib/format';
+import { VerificacaoAntiRobo } from '../../components/verificacao-anti-robo';
+import {
+  buscarConfigDoCheckout,
+  dadosDoAparelho,
+  esperarBanco,
+  esquecerBanco,
+  pedidoNoBanco,
+  enderecoDoBanco,
+  TUDO_DESLIGADO,
+} from '../../lib/protecao-do-checkout';
 import { discountPercentFor, parseTiers } from '../../lib/progressive-discount';
 import {
   createOrder,
@@ -59,9 +69,15 @@ export default function CheckoutPage() {
   // Desmarcado por padrão: consentimento pré-marcado não vale.
   const [wantsReminder, setWantsReminder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [abrindoBanco, setAbrindoBanco] = useState(false);
   // O botão desabilitado só vale depois de a tela redesenhar; a trava, na hora.
   const enviando = useRef(false);
   const [error, setError] = useState('');
+
+  const [protecao, setProtecao] = useState(TUDO_DESLIGADO);
+  const [prova, setProva] = useState<string | null>(null);
+  // Cada prova vale um envio: trocar o número monta uma verificação nova.
+  const [rodada, setRodada] = useState(0);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -94,6 +110,22 @@ export default function CheckoutPage() {
 
   useEffect(() => {
     getSettings().then(setSettings);
+    buscarConfigDoCheckout().then((config) => config && setProtecao(config));
+  }, []);
+
+  // "Voltar" na página do banco: o celular devolve esta tela congelada como
+  // estava, com o botão em "Processando" e a prova já gasta.
+  useEffect(() => {
+    function aoVoltar(e: PageTransitionEvent) {
+      if (!e.persisted) return;
+      enviando.current = false;
+      setSubmitting(false);
+      setAbrindoBanco(false);
+      setProva(null);
+      setRodada((n) => n + 1);
+    }
+    window.addEventListener('pageshow', aoVoltar);
+    return () => window.removeEventListener('pageshow', aoVoltar);
   }, []);
 
   useEffect(() => {
@@ -409,11 +441,20 @@ export default function CheckoutPage() {
         setError('Informe o nome como está impresso no cartão.');
         return;
       }
+      if (protecao.captchaSiteKey && !prova) {
+        setError(
+          'Aguarde a verificação de segurança terminar, logo acima do botão, e toque de novo. Se ' +
+            'ela não aparecer, pague com Pix.'
+        );
+        return;
+      }
     }
 
     if (enviando.current) return;
     enviando.current = true;
     setSubmitting(true);
+    // Indo para o banco, o botão fica travado até a página sair.
+    let indoAoBanco = false;
     try {
       const compra = {
         customerName: name,
@@ -449,6 +490,7 @@ export default function CheckoutPage() {
         couponCode: appliedCode ?? undefined,
         total,
         paymentMethod: payment,
+        pedidoNoBanco: pedidoNoBanco(),
         ...(payment === 'cartao'
           ? {
               creditCard: {
@@ -459,10 +501,24 @@ export default function CheckoutPage() {
                 ccv: cardCcv.trim(),
               },
               installmentCount: installments,
+              ...(prova ? { captchaToken: prova } : {}),
+              ...(protecao.tresDS ? { deviceInfo: dadosDoAparelho() } : {}),
             }
           : {}),
       };
       const result = await createOrder({ ...compra, checkoutKey: chaveDoCheckout(compra) });
+
+      // O banco pediu confirmação. O carrinho fica: se ela não passar, a cliente
+      // volta e tenta de outro jeito sem montar tudo de novo.
+      const banco = enderecoDoBanco(result.challengeUrl);
+      if (banco) {
+        window.sessionStorage.removeItem('no-excuse:pix');
+        esperarBanco(result.order.id);
+        indoAoBanco = true;
+        setAbrindoBanco(true);
+        window.location.assign(banco);
+        return;
+      }
 
       // Purchase antes de esvaziar o carrinho: é a última vez que os itens
       // existem nesta tela, e a de confirmação só recebe número e total pela
@@ -484,6 +540,7 @@ export default function CheckoutPage() {
       }
 
       esquecerChaveDoCheckout();
+      esquecerBanco();
       clearCart();
 
       // O QR Code é grande demais para a URL: vai pela sessão da aba, que a
@@ -512,14 +569,24 @@ export default function CheckoutPage() {
       // pedem respostas diferentes. `OrderError` diz o que a pessoa tem que
       // corrigir; o resto e problema nosso, e ai o certo e abrir o WhatsApp em
       // vez de pedir para ela tentar de novo contra uma parede.
+      //
+      // A prova anti-robô foi gasta neste envio, passando ou não.
+      setProva(null);
+      setRodada((n) => n + 1);
+      if (err instanceof OrderError && (err.codigo === 'captcha' || err.codigo === 'atualizar')) {
+        // A proteção foi ligada com esta página já aberta.
+        void buscarConfigDoCheckout().then((config) => config && setProtecao(config));
+      }
       setError(
         err instanceof OrderError
           ? err.message
           : 'Não conseguimos concluir o pedido agora — o problema é do nosso lado. Fale com a gente no WhatsApp que a gente fecha por lá, com as mesmas peças e o mesmo preço.'
       );
     } finally {
-      enviando.current = false;
-      setSubmitting(false);
+      if (!indoAoBanco) {
+        enviando.current = false;
+        setSubmitting(false);
+      }
     }
   }
 
@@ -1009,7 +1076,7 @@ export default function CheckoutPage() {
             <span className="text-xl font-black tracking-tight">{formatPrice(total)}</span>
           </div>
           {error && (
-            <div className="mt-4 text-sm text-red-600">
+            <div className="mt-4 text-sm text-red-600" role="alert">
               <p>{error}</p>
               {zapDaLoja && (
                 <a
@@ -1025,8 +1092,19 @@ export default function CheckoutPage() {
               )}
             </div>
           )}
+          {payment === 'cartao' && protecao.captchaSiteKey && (
+            <VerificacaoAntiRobo
+              key={rodada}
+              siteKey={protecao.captchaSiteKey}
+              onProva={setProva}
+            />
+          )}
           <button type="submit" disabled={submitting} className="btn-primary mt-6 w-full disabled:opacity-60">
-            {submitting ? 'Processando...' : 'Confirmar pedido'}
+            {abrindoBanco
+              ? 'Abrindo a página do seu banco...'
+              : submitting
+                ? 'Processando...'
+                : 'Confirmar pedido'}
           </button>
         </div>
       </form>
