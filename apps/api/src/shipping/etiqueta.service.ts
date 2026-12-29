@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { LiberacaoDoPedido } from '../checkout-protecao/liberacao.service';
 import { EmailService } from '../email/email.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
@@ -30,7 +31,8 @@ export class EtiquetaService {
     private readonly prisma: PrismaService,
     private readonly settings: SettingsService,
     private readonly emailService: EmailService,
-    private readonly shipping: ShippingService
+    private readonly shipping: ShippingService,
+    private readonly liberacao: LiberacaoDoPedido
   ) {}
 
   /**
@@ -130,6 +132,8 @@ export class EtiquetaService {
     // Já comprada: devolve a mesma etiqueta. É o que impede o clique repetido
     // de virar uma segunda cobrança.
     if (order.shipmentLabelUrl) {
+      // Ainda não postado: o pagamento pode ter sido contestado depois da compra dela.
+      if (order.status === 'pago') await this.liberacao.exigir(order);
       return { url: order.shipmentLabelUrl, trackingCode: order.trackingCode, jaExistia: true };
     }
 
@@ -142,6 +146,8 @@ export class EtiquetaService {
     if (order.status === 'cancelado') {
       throw new BadRequestException('Pedido cancelado.');
     }
+    // Revisão pendente ou dinheiro devolvido: a etiqueta não sai.
+    await this.liberacao.exigir(order);
 
     const settings = await this.settings.get();
     const contato = settings.emailFromAddress || settings.contactEmail || 'vendas@noexcusenx.com.br';

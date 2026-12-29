@@ -351,6 +351,18 @@ model Order {
   asaasCustomerId   String?
   asaasPaymentId    String?
   asaasInvoiceUrl   String?
+  // Quem confirmou o pagamento: `asaas` (consultado la) ou `manual` (a lojista
+  // marcou, porque recebeu por fora). Nulo em pedido anterior a esta coluna.
+  // Antes de liberar o envio, so o `asaas` exige que a cobranca siga paga.
+  paidVia           String?
+  // Cartao esperando a cliente confirmar a compra no banco (3D Secure).
+  awaiting3ds       Boolean     @default(false)
+  // Revisao manual antes do envio: nulo | pendente | aprovado. O pagamento segue
+  // seu curso; o que fica parado e a etiqueta e o "enviado".
+  reviewStatus      String?
+  // Por que foi separado para revisao (codigos de `motivos.ts`).
+  reviewReasons     String[]    @default([])
+  reviewedAt        DateTime?
   shippedAt           DateTime?
   // Quando a transportadora confirmou a entrega. Nulo enquanto nao se sabe.
   //
@@ -648,4 +660,39 @@ model MalaLote {
   atualizadoEm DateTime @updatedAt
 
   @@map("mala_lotes")
+}
+
+// Tentativas de pagamento no checkout, para limitar repeticao e perceber teste
+// de cartao. Fica no banco porque a API roda em varias instancias, e contador em
+// memoria vale por instancia.
+//
+// Nao guarda dado de cartao nem e-mail, CPF ou IP: so um codigo irreversivel de
+// cada um (HMAC), que permite contar sem saber de quem e. Apagado em 7 dias.
+model CheckoutAttempt {
+  id           String   @id @default(cuid())
+  createdAt    DateTime @default(now())
+  method       String
+  // iniciada | aprovada | pendente | recusada | nao_cobrada | bloqueada | liberada
+  outcome      String   @default("iniciada")
+  emailHash    String?
+  documentHash String?
+  ipHash       String?
+
+  @@index([createdAt])
+  @@index([emailHash, createdAt])
+  @@index([documentHash, createdAt])
+  @@index([ipHash, createdAt])
+  @@map("checkout_attempts")
+}
+
+// Trava com prazo: bloqueio temporario de quem repete recusas, e intervalo
+// minimo entre dois alertas iguais. A chave carrega o codigo, nunca o dado.
+model CheckoutLock {
+  key       String   @id
+  kind      String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([kind, expiresAt])
+  @@map("checkout_locks")
 }

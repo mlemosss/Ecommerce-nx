@@ -76,7 +76,16 @@ function montar(
     {} as never,
     emailService as never,
     abandonedCart as never,
-    {} as never
+    {} as never,
+    {
+      avaliar: jest.fn(async () => ({
+        tentativaId: null,
+        identidade: {},
+        motivos: [],
+      })),
+      registrarResultado: jest.fn(),
+    } as never,
+    { exigir: jest.fn(async () => undefined) } as never
   );
   jest.spyOn(service['logger'], 'error').mockImplementation(() => undefined);
   jest.spyOn(service['logger'], 'warn').mockImplementation(() => undefined);
@@ -247,7 +256,7 @@ describe('cartão sem resposta do Asaas', () => {
     const r = await t.service.create(dto as never);
 
     expect(r.paid).toBe(true);
-    expect(confirmar).toHaveBeenCalledWith('pay_9', 'ped-1');
+    expect(confirmar).toHaveBeenCalledWith('pay_9', 'ped-1', { conferido: true });
     expect(cancelou(t)).toBe(false);
   });
 

@@ -31,6 +31,7 @@ describe('resposta pública do pedido', () => {
       paid: false,
       pix: null,
       paymentWarning: null,
+      challengeUrl: null,
     });
     expect(JSON.stringify(r)).not.toMatch(/unitCost|12345678900|segredo|fb\.1/);
   });

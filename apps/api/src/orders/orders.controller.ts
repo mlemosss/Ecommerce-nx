@@ -64,8 +64,9 @@ export class OrdersController {
    * adivinhável quanto uma senha, e é ele que faz as vezes de credencial: a
    * mesma escolha do link de avaliação.
    *
-   * Devolve um booleano. Nome, valor, endereço e itens ficam de fora: quem tem
-   * o link sabe se pagou, não consulta o pedido.
+   * Devolve dois booleanos: pago, e se a compra foi desfeita (o banco recusou a
+   * confirmação do cartão) para a tela parar de esperar. Nome, valor, endereço e
+   * itens ficam de fora: quem tem o link sabe se pagou, não consulta o pedido.
    */
   @Public()
   @Get(':id/pago')
@@ -80,6 +81,12 @@ export class OrdersController {
   @Post(':id/estornar')
   refund(@Param('id') id: string) {
     return this.ordersService.refund(id);
+  }
+
+  /** A lojista conferiu um pedido separado para revisão e autoriza o envio. */
+  @Post(':id/liberar')
+  liberar(@Param('id') id: string) {
+    return this.ordersService.liberarRevisao(id);
   }
 
   @Patch(':id/status')

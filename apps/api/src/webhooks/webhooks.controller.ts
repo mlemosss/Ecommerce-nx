@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'crypto';
 import { Body, Controller, Headers, Logger, Post, UnauthorizedException } from '@nestjs/common';
 import { Public } from '../auth/public.decorator';
 import { OrdersService } from '../orders/orders.service';
@@ -18,8 +19,22 @@ const CANCELLED_EVENTS = new Set([
  * pagar em atraso, o evento de recebimento chega depois e devolve para "pago".
  */
 const EXPIRED_EVENT = 'PAYMENT_OVERDUE';
+/** O cartão não passou, e só se soube depois da resposta do checkout. */
+const CARD_REFUSED_EVENTS = new Set([
+  'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED',
+  'PAYMENT_CREDIT_CARD_THREE_D_SECURE_CHALLENGE_FAILED',
+  'PAYMENT_REPROVED_BY_RISK_ANALYSIS',
+]);
+
+/** Comparação em tempo constante: `!==` entrega o token aos poucos, pelo relógio. */
+function mesmoToken(recebido: string | undefined, esperado: string): boolean {
+  const a = Buffer.from(recebido ?? '');
+  const b = Buffer.from(esperado);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 interface AsaasWebhookBody {
+  id?: string;
   event: string;
   payment?: { id: string; externalReference?: string | null };
 }
@@ -50,13 +65,16 @@ export class WebhooksController {
       );
       throw new UnauthorizedException('Webhook não configurado');
     }
-    if (token !== expectedToken) {
+    if (!mesmoToken(token, expectedToken)) {
       throw new UnauthorizedException('Token de webhook inválido');
     }
 
     const paymentId = body.payment?.id;
     const handled =
-      PAID_EVENTS.has(body.event) || body.event === EXPIRED_EVENT || CANCELLED_EVENTS.has(body.event);
+      PAID_EVENTS.has(body.event) ||
+      body.event === EXPIRED_EVENT ||
+      CANCELLED_EVENTS.has(body.event) ||
+      CARD_REFUSED_EVENTS.has(body.event);
 
     if (paymentId && handled) {
       const reference = body.payment?.externalReference ?? undefined;
@@ -88,7 +106,15 @@ export class WebhooksController {
       } else if (body.event === EXPIRED_EVENT) {
         await this.ordersService.markCancelledByAsaasPaymentId(paymentId, { expired: true });
       } else if (CANCELLED_EVENTS.has(body.event)) {
-        await this.ordersService.markCancelledByAsaasPaymentId(paymentId, { event: body.event });
+        await this.ordersService.markCancelledByAsaasPaymentId(paymentId, {
+          event: body.event,
+        });
+      } else if (CARD_REFUSED_EVENTS.has(body.event)) {
+        await this.ordersService.cartaoNaoAprovado(paymentId, {
+          event: body.event,
+          eventId: body.id,
+          externalReference: reference,
+        });
       }
     }
 

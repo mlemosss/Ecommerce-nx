@@ -37,7 +37,16 @@ function montar(opcoes: {
     shipping as never,
     {} as never,
     {} as never,
-    {} as never
+    {} as never,
+    {
+      avaliar: jest.fn(async () => ({
+        tentativaId: null,
+        identidade: {},
+        motivos: [],
+      })),
+      registrarResultado: jest.fn(),
+    } as never,
+    { exigir: jest.fn(async () => undefined) } as never
   );
 
   return (dto: Record<string, unknown>, subtotal = 150) =>

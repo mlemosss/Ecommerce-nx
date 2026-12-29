@@ -35,7 +35,16 @@ function montar(pedido: (typeof PEDIDO & { status: string }) | null) {
     {} as never,
     emailService as never,
     {} as never,
-    {} as never
+    {} as never,
+    {
+      avaliar: jest.fn(async () => ({
+        tentativaId: null,
+        identidade: {},
+        motivos: [],
+      })),
+      registrarResultado: jest.fn(),
+    } as never,
+    { exigir: jest.fn(async () => undefined) } as never
   );
   return { service, prisma, emailService };
 }

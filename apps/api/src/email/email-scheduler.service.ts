@@ -1,6 +1,8 @@
 import { forwardRef, Inject, Injectable, Logger } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from './email.service';
+import { OrdersService } from '../orders/orders.service';
 import { EtiquetaService } from '../shipping/etiqueta.service';
 import { NewsletterService } from '../newsletter/newsletter.service';
 import { StockAlertsService } from '../stock-alerts/stock-alerts.service';
@@ -8,6 +10,8 @@ import { isReviewRequestDue } from './review-eligibility';
 
 const ABANDONED_CART_DELAY_MS = 2 * 60 * 60 * 1000; // 2 horas sem finalizar a compra
 const ABANDONED_CART_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // ignora carrinhos muito antigos
+/** O prazo que a página de privacidade promete. */
+const TENTATIVAS_GUARDADAS_MS = 7 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class EmailSchedulerService {
@@ -25,11 +29,28 @@ export class EmailSchedulerService {
     // Circular como os outros: a newsletter manda e-mail, e é o varredor de
     // e-mails que dispara as etapas D3 e D7.
     @Inject(forwardRef(() => NewsletterService))
-    private readonly newsletter: NewsletterService
+    private readonly newsletter: NewsletterService,
+    // Os pedidos importam o módulo de e-mail; importar o deles aqui fecharia o
+    // ciclo. Buscado só na hora de usar.
+    private readonly modulos: ModuleRef
   ) {}
+
+  private async limparProtecaoDoCheckout(now: Date) {
+    await this.prisma.checkoutAttempt.deleteMany({
+      where: { createdAt: { lt: new Date(now.getTime() - TENTATIVAS_GUARDADAS_MS) } },
+    });
+    await this.prisma.checkoutLock.deleteMany({ where: { expiresAt: { lt: now } } });
+  }
 
   async runScheduled() {
     const now = new Date();
+
+    // Primeiro o dinheiro: pagamento avisado que o Asaas não confirmou na hora.
+    await Promise.resolve()
+      .then(() => this.modulos.get(OrdersService, { strict: false }).reconferirPagamentos())
+      .catch((erro) => {
+        this.logger.error(`Reconferência de pagamentos falhou: ${erro}`);
+      });
 
     // Pedido postado vira "Enviado" sozinho, com o rastreio da transportadora.
     // Antes isso dependia de a lojista lembrar de voltar ao painel depois de
@@ -44,6 +65,12 @@ export class EmailSchedulerService {
     // perguntada o que achou da compra com a peça ainda no caminhão.
     await this.etiqueta.varrerEntregas(now).catch((erro) => {
       this.logger.error(`Varredura de entregas falhou: ${erro}`);
+    });
+
+    // Os códigos de tentativa do checkout só servem para a janela de minutos em
+    // que são contados; a semana é para o painel e para investigar um episódio.
+    await this.limparProtecaoDoCheckout(now).catch((erro) => {
+      this.logger.error(`Limpeza das tentativas do checkout falhou: ${erro}`);
     });
 
     // O prazo depende do tipo de pedido, então a regra mora em `review-eligibility`

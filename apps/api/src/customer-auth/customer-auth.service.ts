@@ -27,6 +27,27 @@ function safeCustomer(customer: { id: string; name: string; email: string | null
   return { id: customer.id, name: customer.name, email: customer.email, phone: customer.phone };
 }
 
+/**
+ * O pedido como a cliente o vê. A revisão antifraude é assunto da loja: na conta
+ * dela só assustaria quem não fez nada, e ensinaria quem fez. E, com o banco
+ * decidindo, o link da fatura seria pagar duas vezes.
+ */
+function semRevisao<
+  T extends {
+    awaiting3ds: boolean;
+    asaasInvoiceUrl: string | null;
+    reviewStatus: string | null;
+    reviewReasons: string[];
+    reviewedAt: Date | null;
+  },
+>(pedido: T): Omit<T, 'reviewStatus' | 'reviewReasons' | 'reviewedAt'> {
+  const { reviewStatus, reviewReasons, reviewedAt, ...visivel } = pedido;
+  void reviewStatus;
+  void reviewReasons;
+  void reviewedAt;
+  return visivel.awaiting3ds ? { ...visivel, asaasInvoiceUrl: null } : visivel;
+}
+
 function withParsedImages<T extends { id: string; images: string }>(
   product: T
 ): Omit<T, 'images'> & { images: string[] } {
@@ -229,11 +250,12 @@ export class CustomerAuthService {
   }
 
   async myOrders(customerId: string) {
-    return this.prisma.order.findMany({
+    const pedidos = await this.prisma.order.findMany({
       where: { customerId },
       include: { items: true },
       orderBy: { createdAt: 'desc' },
     });
+    return pedidos.map(semRevisao);
   }
 
   /**
@@ -271,11 +293,16 @@ export class CustomerAuthService {
         paymentMethod: true,
         asaasPaymentId: true,
         asaasInvoiceUrl: true,
+        awaiting3ds: true,
       },
     });
 
     if (order.status !== 'aguardando_pagamento') {
       return { ...order, pix: null, alreadyPaid: order.status !== 'cancelado' };
+    }
+    // O banco está decidindo: pagar pela fatura agora seria pagar duas vezes.
+    if (order.awaiting3ds) {
+      return { ...order, asaasInvoiceUrl: null, pix: null, alreadyPaid: false };
     }
 
     // O QR é tentado em qualquer cobrança aberta, não só nas que nasceram Pix:
@@ -349,7 +376,7 @@ export class CustomerAuthService {
 
     return {
       geradoEm: new Date().toISOString(),
-      cadastro,
+      cadastro: { ...cadastro, orders: cadastro.orders.map(semRevisao) },
       avaliacoes: reviews,
     };
   }

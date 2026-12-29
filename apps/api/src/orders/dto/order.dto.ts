@@ -5,10 +5,12 @@ import {
   IsBoolean,
   IsEmail,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   Matches,
   IsString,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -59,7 +61,59 @@ export class CreditCardDto {
   ccv!: string;
 }
 
+/**
+ * O aparelho de quem compra, exigido pelo Asaas para pedir a confirmação do
+ * banco (3D Secure). Repassado e nunca gravado.
+ */
+export class DeviceInfoDto {
+  @IsInt()
+  @Min(1)
+  @Max(64)
+  colorDepth!: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(20000)
+  screenHeight!: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(20000)
+  screenWidth!: number;
+
+  /** Horas inteiras com sinal. O Asaas recusa fração, e arredondar mentiria. */
+  @IsInt()
+  @Min(-12)
+  @Max(14)
+  timeZoneOffset!: number;
+
+  @IsString()
+  @MaxLength(35)
+  language!: string;
+
+  @IsString()
+  @MaxLength(500)
+  userAgent!: string;
+}
+
 export class CreateOrderDto {
+  /** Prova de que passou pela verificação anti-robô. Vale uma vez, por 5 minutos. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  captchaToken?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => DeviceInfoDto)
+  deviceInfo?: DeviceInfoDto;
+
+  /** A compra deste navegador que ficou esperando o banco, e que esta substitui. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  pedidoNoBanco?: string;
+
   /** Identifica a compra no navegador: reenviar a mesma chave não cobra de novo. */
   @IsOptional()
   @Matches(/^[A-Za-z0-9-]{16,64}$/)
@@ -259,6 +313,11 @@ export class FindOrdersQueryDto {
   @IsNumber()
   @Min(1)
   limit?: number;
+
+  /** Só os separados para revisão que ainda não foram liberados. */
+  @IsOptional()
+  @IsIn(['pendente'])
+  revisao?: 'pendente';
 }
 
 export class UpdateOrderStatusDto {

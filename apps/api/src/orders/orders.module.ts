@@ -8,6 +8,8 @@ import { ShippingModule } from '../shipping/shipping.module';
 import { EmailModule } from '../email/email.module';
 import { AbandonedCartModule } from '../abandoned-cart/abandoned-cart.module';
 import { MetaModule } from '../meta/meta.module';
+import { ProtecaoModule } from '../checkout-protecao/protecao.module';
+import { LiberacaoDoPedido } from '../checkout-protecao/liberacao.service';
 
 @Module({
   imports: [
@@ -18,9 +20,10 @@ import { MetaModule } from '../meta/meta.module';
     AbandonedCartModule,
     // O Purchase da API de Conversões sai daqui, quando o pagamento confirma.
     MetaModule,
+    ProtecaoModule,
   ],
   controllers: [OrdersController],
-  providers: [OrdersService, AsaasService],
+  providers: [OrdersService, AsaasService, LiberacaoDoPedido],
   exports: [OrdersService],
 })
 export class OrdersModule {}

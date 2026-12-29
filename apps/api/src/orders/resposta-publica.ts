@@ -4,6 +4,7 @@ interface ResultadoDoPedido {
   paid?: boolean;
   pix?: { encodedImage: string; payload: string; expirationDate?: string } | null;
   paymentWarning?: string | null;
+  challengeUrl?: string | null;
 }
 
 /**
@@ -27,5 +28,6 @@ export function respostaPublicaDoPedido(r: ResultadoDoPedido) {
     paid: r.paid ?? false,
     pix: r.pix ?? null,
     paymentWarning: r.paymentWarning ?? null,
+    challengeUrl: r.challengeUrl ?? null,
   };
 }

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { tresDSLigado } from '../checkout-protecao/protecao.service';
 
 interface PendingIntegration {
   key: string;
@@ -24,6 +25,8 @@ export class IntegrationsService {
     const asaasVars = ['ASAAS_API_KEY', 'ASAAS_ENV', 'ASAAS_WEBHOOK_TOKEN'];
     const shopeeVars = ['SHOPEE_PARTNER_ID', 'SHOPEE_PARTNER_KEY', 'SHOPEE_ENV', 'API_PUBLIC_URL', 'ADMIN_PUBLIC_URL'];
     const metaVars = ['META_ACCESS_TOKEN', 'META_CATALOG_ID'];
+    const captchaVars = ['TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY'];
+    const alertaVars = ['RESEND_API_KEY', 'EMAIL_COPIA_PEDIDO'];
 
     return [
       {
@@ -38,6 +41,46 @@ export class IntegrationsService {
           'Me envie a API Key, se é sandbox ou produção, e o token do webhook que você cadastrou — eu configuro as variáveis na Vercel.',
         ],
         envExample: 'ASAAS_API_KEY=sua_chave_aqui\nASAAS_ENV=production\nASAAS_WEBHOOK_TOKEN=um_token_qualquer_que_voce_escolher',
+      },
+      {
+        key: 'captcha',
+        name: 'Checkout — verificação anti-robô no cartão (Cloudflare Turnstile)',
+        codeReady: true,
+        configured: missing(captchaVars).length === 0,
+        missingEnvVars: missing(captchaVars),
+        instructions: [
+          'Crie uma conta gratuita em cloudflare.com e abra Turnstile > Add widget.',
+          'Em Hostname, coloque noexcusenx.com.br e www.noexcusenx.com.br. Em Mode, escolha Managed.',
+          'Na Vercel, no projeto noexcuse-api, abra Settings > Environment Variables e cole a Site Key e a Secret Key nas duas variáveis abaixo. A Secret Key não deve ir por mensagem para ninguém.',
+          'Faça um novo deploy do projeto noexcuse-api. A verificação aparece no checkout quando a cliente escolhe cartão.',
+        ],
+        envExample: 'TURNSTILE_SITE_KEY=chave_do_site\nTURNSTILE_SECRET_KEY=chave_secreta',
+      },
+      {
+        key: 'asaas-3ds',
+        name: 'Checkout — confirmação do banco no cartão (3D Secure)',
+        codeReady: true,
+        configured: tresDSLigado(),
+        missingEnvVars: tresDSLigado() ? [] : ['ASAAS_3DS'],
+        instructions: [
+          'Peça ao suporte do Asaas para habilitar 3D Secure na sua conta de produção e espere a confirmação.',
+          'No webhook que já existe no Asaas, marque também os eventos PAYMENT_CREDIT_CARD_CAPTURE_REFUSED, PAYMENT_CREDIT_CARD_THREE_D_SECURE_CHALLENGE_FAILED e PAYMENT_REPROVED_BY_RISK_ANALYSIS.',
+          'Só depois disso, na Vercel, no projeto noexcuse-api, crie a variável abaixo e faça um novo deploy. Ligada antes da hora, ela impede as compras no cartão.',
+        ],
+        envExample: 'ASAAS_3DS=1',
+      },
+      {
+        key: 'alertas-checkout',
+        name: 'Checkout — avisos por e-mail (recusas de cartão, revisão, contestação)',
+        codeReady: true,
+        configured: missing(alertaVars).length === 0,
+        missingEnvVars: missing(alertaVars),
+        instructions: [
+          'Na Vercel, no projeto noexcuse-api, abra Settings > Environment Variables.',
+          'Em EMAIL_COPIA_PEDIDO, coloque o e-mail de quem cuida dos pedidos. RESEND_API_KEY é a mesma dos e-mails automáticos.',
+          'Faça um novo deploy do projeto noexcuse-api.',
+        ],
+        envExample: 'EMAIL_COPIA_PEDIDO=quem-cuida-dos-pedidos@exemplo.com',
       },
       {
         key: 'shopee',

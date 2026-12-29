@@ -181,6 +181,9 @@ export interface Order {
   paymentMethod: OrderPaymentMethod;
   status: OrderStatus;
   asaasInvoiceUrl: string | null;
+  /** Revisão antes do envio. Ausentes enquanto a API não tiver a versão nova. */
+  reviewStatus?: 'pendente' | 'aprovado' | null;
+  reviewReasons?: string[];
   shippedAt: string | null;
   trackingCode: string | null;
   /** Envio criado no Melhor Envio, e o PDF depois de comprado. */
